@@ -257,6 +257,10 @@ button {
   position: absolute;
   inset: 0;
 }
+/* no picture (yet): transparent rather than a broken-image mark; it still takes the tap (pictures.ts) */
+.item img.cover:not(.shown) {
+  opacity: 0;
+}
 .item canvas.frame {
   position: relative;
   visibility: hidden;

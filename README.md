@@ -761,6 +761,7 @@ also reads `x-expires=` and the hex path segment of `tiktokcdn-us.com` URLs.
 |---|---|---|
 | TikTok play URL | `expire=` on the feed's URLs; hex path segment on a resolved tiktokcdn-us URL | Explore batches from the plain request: ≈ 1 h (measured 2026-10-27; why that stock is kept filled). From the browser path: up to 48 h. A resolved video (2026-10-08): `expire=` ≈ 48 h, hex segment ≈ 60 h |
 | YouTube play URL | googlevideo `expire=` | ≈ 6 h |
+| TikTok cover | `x-expires=` | ≈ 3 days (measured 2026-11-28) |
 | Instagram play URL / cover | `oe=` | ≈ 1 day (covers somewhat longer) |
 | Facebook play URL / cover | `oe=` | ≈ 1 day |
 | Server stock (`~/.streamanywhere/last-feed/<feed>.stock.json`) | the reservoir's ready items, reloaded after a restart | until each item's URL expires (2 min margin); file ignored after 14 days |
@@ -770,7 +771,29 @@ also reads `x-expires=` and the hex path segment of `tiktokcdn-us.com` URLs.
 
 An expired video is therefore never put on screen (2026-10-26: expired Instagram covers showed as
 broken images, and each expired item cost a resolve that waited 100 s behind the fill on a starved
-VM). A cover that still fails to load is removed by the player (no broken-image icon).
+VM).
+
+**A cover that fails to load is asked for again** (2026-11-28, `client/src/feed/pictures.ts`; before
+that one failed request left the row of the Up next list, NOW PLAYING included, without a picture
+for good). The same rules serve the rows of the Up next list and the posters behind the canvases:
+
+- A failed load is tried again after 1.5 s, 5 s and 15 s; a load that hangs (no answer for 20 s) is
+  started again. While the device is offline no try is used up, and everything is asked for again
+  the moment the connection is back.
+- After those tries the picture is given up for now and gets a new round by itself after 20 s, then
+  1, 2 and 4 minutes (five rounds, so an address that is dead for good is not asked for as long as
+  the page is open).
+- An address that says it has expired (`oe=`, `x-expires=`) is not asked for at all. On YouTube the
+  plain thumbnail every video has (`i.ytimg.com/vi/<id>/hqdefault.jpg`) is the second address.
+  A cover address that comes with a video lookup (`/api/resolve`) replaces a dead one.
+- **While a row has no cover it shows a frame of the video itself**: a small copy of what the
+  player painted (the first frame, then one from a second in). The video in view and the next one
+  always have a player, so NOW PLAYING never stays empty. A row further down whose cover is dead
+  keeps the placeholder until its video is next.
+- The rows' pictures are lazy; the feed loads the ones on screen (and four rows around) itself,
+  because an older Chromium loads a lazy picture inside a scrolling list only once it is fully in view.
+
+A picture without a cover is transparent, never a broken-image mark.
 
 ### A request outlives its connection (`server/src/jobs.ts`)
 

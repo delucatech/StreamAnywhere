@@ -655,14 +655,30 @@
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   cursor: default;
 }
+/* The row's picture: the cover over a frame of the video (the stand-in while the cover is missing or
+   still being asked for, feed.ts paintFrameThumb) over the placeholder colour */
 .wide .q-thumb {
+  position: relative;
   flex: 0 0 auto;
   display: block;
   width: 54px;
   height: 96px;
   border-radius: 9px;
-  object-fit: cover;
+  overflow: hidden;
   background: #1a1d26;
+}
+.wide .q-thumb img,
+.wide .q-thumb canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* (transparent, not hidden: a lazy picture must keep its box to be loaded at all) */
+.wide .q-thumb img:not(.shown) {
+  opacity: 0;
 }
 .wide .q-text {
   min-width: 0;

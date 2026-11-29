@@ -33,6 +33,10 @@
  *    a blob and saves it as @author_id.mp4; falls back to the server proxy when the direct fetch
  *    fails.
  *
+ *  - Pictures (pictures.ts): a cover that fails to load is asked for again, for the rows of the Up
+ *    next list and the posters alike; a row without a cover shows a frame of the video itself
+ *    (paintFrameThumb), so NOW PLAYING never stays without a picture.
+ *
  * Playback is canvas-only (see player.ts): the WebCodecs pipeline (fetch → mp4box → VideoDecoder →
  * canvas 2D + Web Audio) paints each item's <canvas>; no <video> element is on the page. Where
  * WebCodecs is missing, a hidden <video> decodes and its frames are copied into the same canvas.
@@ -56,6 +60,7 @@ import * as libdl from '../library/downloads';
 import { currentPlatform, PLATFORMS, rememberApp, type PlatformDef } from '../platforms';
 import { fileKey, getCached, itemKey, MAX_AGE as CACHE_MAX_AGE, overBudget, putCached, sweep, type CacheRole } from './mediaCache';
 import { accountIs, dropStoredVideos } from '../accountVideos';
+import { pictureInView, pictureState, retryPicture, watchPicture } from './pictures';
 import { FeedPlayer, feedPlayerMode } from './player';
 import { closeComments, closeTopPanel, commentsOpen, followStateChanged, forgetAccountResults, initSocial, openAuthorBeside, openComments, openInbox, openProfile, openSearch, panelOpen, reopenPlayList, type PlayList } from './social';
 
@@ -193,6 +198,12 @@ interface Entry {
   item: FeedItem;
   root: HTMLElement;
   canvas: HTMLCanvasElement;
+  /** The cover behind the canvas (pictures.ts keeps at it; transparent while it has no picture) */
+  poster: HTMLImageElement;
+  /** A small copy of a frame of the video, for its row in the Up next list while the cover is missing (paintFrameThumb) */
+  thumbFrame?: HTMLCanvasElement;
+  /** The video time of that frame */
+  thumbFrameAt?: number;
   /** Canvas player; exists only while the item is active or a neighbour of the active one */
   player?: FeedPlayer;
   progress: HTMLElement;
@@ -988,8 +999,8 @@ function fitVideoAbove(view: { top: number; bottom: number }, animate: boolean):
 }
 /** Width / height of the video's cover picture, once it has loaded (0 before). */
 function coverShape(e: Entry): number {
-  const img = e.root.querySelector<HTMLImageElement>('img.cover');
-  return img && img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0;
+  const img = e.poster;
+  return img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0;
 }
 /** With auto-scroll on, a video that cannot play is passed after a moment (not while the comments are open, nor once they have been). */
 function skipSoon(entry: Entry): void {
@@ -2223,7 +2234,108 @@ function onlyStaleAhead(): boolean {
 const QUEUE_BEHIND = 12;
 const QUEUE_AHEAD = 12;
 /** The rows by video id: kept across updates, so the list keeps its scroll position and momentum. */
-const queueRows = new Map<string, { row: HTMLElement; now: HTMLElement; wait: HTMLElement; who: HTMLElement; desc: HTMLElement }>();
+const queueRows = new Map<string, { row: HTMLElement; thumb: HTMLElement; img: HTMLImageElement; now: HTMLElement; wait: HTMLElement; who: HTMLElement; desc: HTMLElement }>();
+
+// ---- the pictures of the rows (and the posters): a cover that fails is asked for again (pictures.ts);
+// while there is none, the row shows a frame of the video itself.
+/** When a CDN address stops working (ms), where it says so: `oe=<hex s>` (Instagram, Facebook), `x-expires=` / `expire=` (TikTok, YouTube). */
+function coverExpiry(url: string): number | undefined {
+  const oe = /[?&]oe=([0-9a-fA-F]{8})(?:&|$)/.exec(url);
+  if (oe) return parseInt(oe[1], 16) * 1000;
+  const dec = /[?&](?:x-expires|expire)=(\d{9,11})(?:&|$)/.exec(url);
+  return dec ? Number(dec[1]) * 1000 : undefined;
+}
+/**
+ * Where a video's cover can be had from, first choice first: the address that came with the video
+ * (not one that has expired: asking again would not help), then, on YouTube, the plain thumbnail
+ * every video has.
+ */
+function coverUrls(item: FeedItem): string[] {
+  const urls: string[] = [];
+  const exp = item.cover ? coverExpiry(item.cover) : undefined;
+  if (item.cover && !(exp !== undefined && exp <= Date.now())) urls.push(item.cover);
+  if (P.id === 'youtube' && /^[\w-]{11}$/.test(item.id)) urls.push(`https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`);
+  return urls;
+}
+function loadPoster(entry: Entry): void {
+  watchPicture(entry.poster, coverUrls(entry.item));
+}
+function loadRowPicture(entry: Entry): void {
+  const q = queueRows.get(entry.item.id);
+  if (!q) return;
+  watchPicture(q.img, coverUrls(entry.item), {
+    // the cover is there: the stand-in frame goes
+    onShown: () => {
+      entry.thumbFrame?.remove();
+      entry.thumbFrame = undefined;
+    },
+    onGone: () => paintFrameThumb(entry),
+  });
+}
+/** The picture drawn from the video for its row: twice the row's 54 x 96 CSS px */
+const THUMB_W = 108;
+const THUMB_H = 192;
+/**
+ * The row's picture from the video itself, while its cover is missing (none came, it expired, it
+ * could not be loaded): a small copy of what the player has painted. The video in view always has
+ * a frame, so NOW PLAYING never stays without a picture.
+ */
+function paintFrameThumb(entry: Entry): void {
+  const q = queueRows.get(entry.item.id);
+  const src = entry.canvas;
+  if (!q || pictureState(q.img) === 'shown' || !entry.root.classList.contains('has-frame') || !src.width || !src.height) return;
+  const c = entry.thumbFrame ?? Object.assign(document.createElement('canvas'), { className: 'q-frame', width: THUMB_W, height: THUMB_H });
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  // filled like `object-fit: cover`: the middle of the frame, cropped to the row's shape
+  const scale = Math.max(THUMB_W / src.width, THUMB_H / src.height);
+  const w = src.width * scale;
+  const h = src.height * scale;
+  try {
+    ctx.drawImage(src, (THUMB_W - w) / 2, (THUMB_H - h) / 2, w, h);
+  } catch {
+    return; // nothing drawable yet
+  }
+  entry.thumbFrame = c;
+  entry.thumbFrameAt = entry.player?.currentTime ?? 0;
+  if (c.parentElement !== q.thumb) q.thumb.append(c);
+}
+/** A cover address the server just read from the video's page: the pictures that have none load it. */
+function freshCover(entry: Entry, url: string): void {
+  if (url === entry.item.cover) return;
+  entry.item.cover = url;
+  if (pictureState(entry.poster) !== 'shown') loadPoster(entry);
+  const q = queueRows.get(entry.item.id);
+  if (q && pictureState(q.img) !== 'shown') loadRowPicture(entry);
+}
+let queueLookTimer = 0;
+/** Rows this close to the visible part of the list (px, about four rows) count as on screen: their pictures are there before they scroll in */
+const QUEUE_NEAR_PX = 480;
+/**
+ * Soon: the pictures of the rows on screen are told that they are wanted. One still loading: a lazy
+ * one loads now, and a load that hangs from here on is started again (pictureInView). One that was
+ * given up: another round now rather than at its next turn (retryPicture decides whether it is too
+ * soon, and when it has been enough). Runs after every change of the list and while it scrolls.
+ */
+function lookAtQueueSoon(): void {
+  if (queueLookTimer) return;
+  queueLookTimer = window.setTimeout(() => {
+    queueLookTimer = 0;
+    const box = el.upnextList.getBoundingClientRect();
+    if (!box.height || document.hidden) return; // the list is not on show (phone layout, full screen, another tab)
+    for (const [id, q] of queueRows) {
+      const st = pictureState(q.img);
+      if (st === 'shown') continue;
+      const r = q.row.getBoundingClientRect();
+      if (r.bottom <= box.top - QUEUE_NEAR_PX || r.top >= box.bottom + QUEUE_NEAR_PX) continue;
+      if (st === 'loading') pictureInView(q.img);
+      else if (retryPicture(q.img)) console.debug(`[feed] ${id}: asking for its cover again`);
+    }
+  }, 300);
+}
+el.upnextList.addEventListener('scroll', lookAtQueueSoon, { passive: true });
+window.addEventListener('resize', lookAtQueueSoon);
+document.addEventListener('visibilitychange', lookAtQueueSoon);
 /** The video whose row was last brought into view. */
 let queueShownId = '';
 /** When the viewer last scrolled the list; the current row does not pull it back for a while after that. */
@@ -2244,17 +2356,15 @@ function renderQueue(): void {
     if (!q) {
       const row = document.createElement('button');
       row.type = 'button';
-      const thumb = document.createElement(item.cover ? 'img' : 'span');
+      // The picture: the cover over a frame of the video (the stand-in while there is no cover), over the placeholder
+      const thumb = document.createElement('span');
       thumb.className = 'q-thumb';
-      if (thumb instanceof HTMLImageElement) {
-        thumb.src = item.cover!;
-        thumb.alt = '';
-        thumb.loading = 'lazy';
-        thumb.decoding = 'async';
-        thumb.draggable = false;
-        // An expired CDN cover: the placeholder, not a broken-image icon
-        thumb.addEventListener('error', () => thumb.replaceWith(Object.assign(document.createElement('span'), { className: 'q-thumb' })), { once: true });
-      }
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy'; // (lookAtQueueSoon loads the ones on screen at once)
+      img.decoding = 'async';
+      img.draggable = false;
+      thumb.append(img);
       const text = document.createElement('span');
       text.className = 'q-text';
       const now = document.createElement('span');
@@ -2274,8 +2384,12 @@ function renderQueue(): void {
         const at = state.entries.indexOf(entry);
         if (at >= 0 && at !== state.active) goTo(at);
       });
-      q = { row, now, wait, who, desc };
+      q = { row, thumb, img, now, wait, who, desc };
       queueRows.set(item.id, q);
+      loadRowPicture(entry);
+      // a frame kept from before (the row left the list and is back), or one the player has painted already
+      if (entry.thumbFrame) thumb.append(entry.thumbFrame);
+      else paintFrameThumb(entry);
     }
     // the parts that change: the state (now / watched / next) and the name once the video is resolved
     q.row.className = k === i ? 'q-row current' : k < i ? 'q-row past' : 'q-row';
@@ -2297,6 +2411,7 @@ function renderQueue(): void {
   while (list.children.length > pos + 1) list.children[pos].remove();
   if (list.lastElementChild !== el.upnextStatus) list.append(el.upnextStatus);
   for (const id of [...queueRows.keys()]) if (!keep.has(id)) queueRows.delete(id);
+  lookAtQueueSoon();
   // The current row comes into view when the video changes, unless the viewer is browsing the list.
   const curId = state.entries[i]?.item.id ?? '';
   if (curId !== queueShownId) {
@@ -2474,17 +2589,14 @@ function makeEntry(item: FeedItem): Entry {
   root.dataset.id = item.id;
   const label = item.desc || `video by @${item.author.uniqueId || '?'}`;
   // Poster: shown until the player paints its first frame (the canvas is hidden until then).
-  if (item.cover) {
-    const cover = document.createElement('img');
-    cover.className = 'cover';
-    cover.src = item.cover;
-    cover.alt = '';
-    cover.decoding = 'async';
-    cover.loading = 'lazy'; // a batch of 30 covers is not downloaded at once
-    cover.draggable = false;
-    cover.addEventListener('error', () => cover.remove(), { once: true }); // an expired CDN cover: no broken-image icon
-    root.appendChild(cover);
-  }
+  // (loaded by loadPoster below: a cover that fails is asked for again, and is transparent meanwhile)
+  const poster = document.createElement('img');
+  poster.className = 'cover';
+  poster.alt = '';
+  poster.decoding = 'async';
+  poster.loading = 'lazy'; // a batch of 30 covers is not downloaded at once
+  poster.draggable = false;
+  root.appendChild(poster);
   const canvas = document.createElement('canvas');
   canvas.className = 'frame';
   canvas.setAttribute('role', 'img');
@@ -2590,13 +2702,13 @@ function makeEntry(item: FeedItem): Entry {
   waitEl.append(waitSpin);
   root.appendChild(waitEl);
 
-  const entry: Entry = { item, root, canvas, progress: bar, downloaded, err, triedProxy: false, failed: false, isSeeking: () => seeking, waitEl, buffering: false, retrying: false, loadGen: 0, stored: { video: 0, audio: 0 } };
+  const entry: Entry = { item, root, canvas, poster, progress: bar, downloaded, err, triedProxy: false, failed: false, isSeeking: () => seeking, waitEl, buffering: false, retrying: false, loadGen: 0, stored: { video: 0, audio: 0 } };
 
   // Tap/click on the picture (poster or canvas) = pause/resume; on the edge of the previous / next
   // video showing above / below (wide screens) = go there. The info block and progress bar handle
   // their own pointer events.
-  for (const target of [canvas, root.querySelector<HTMLImageElement>('.cover')]) {
-    target?.addEventListener('click', () => {
+  for (const target of [canvas, poster]) {
+    target.addEventListener('click', () => {
       if (suppressClickUntil > Date.now()) return; // the click that ends a drag
       if (activeEntry() !== entry) {
         if (!state.started) start();
@@ -2608,6 +2720,7 @@ function makeEntry(item: FeedItem): Entry {
   }
 
   el.track.appendChild(root);
+  loadPoster(entry);
   return entry;
 }
 
@@ -2618,6 +2731,7 @@ function ensurePlayer(entry: Entry): FeedPlayer {
     onFirstFrame: () => {
       entry.root.classList.add('has-frame');
       entry.retrying = false;
+      paintFrameThumb(entry); // its row in the Up next list, while the cover is missing
       if (fitted === entry && fitView) fitVideoAbove(fitView, false); // the picture's own shape is known now
       if (activeEntry() === entry) {
         syncWait();
@@ -2645,6 +2759,8 @@ function ensurePlayer(entry: Entry): FeedPlayer {
     },
     onTime: (t, d) => {
       if (!entry.isSeeking()) entry.progress.style.width = `${(100 * t) / d}%`;
+      // a stand-in picture taken from the very first frame (often black): one from a second in instead
+      if (entry.thumbFrame && (entry.thumbFrameAt ?? 0) < 1 && t >= 1) paintFrameThumb(entry);
       const dl = player.download();
       if (dl.fraction >= 0) entry.downloaded.style.width = `${Math.round(dl.fraction * 1000) / 10}%`;
       // the whole file is here: into the media cache now (a page closed later cannot lose it)
@@ -2861,6 +2977,7 @@ function ensureFormats(entry: Entry): Promise<boolean> {
           renderQueue();
         }
         if (!item.duration && r.duration) item.duration = r.duration;
+        if (r.cover) freshCover(entry, r.cover);
         if (r.authorAvatar) gotAvatar(entry, r.authorAvatar);
         if (activeEntry() === entry) syncWait();
         return true;
@@ -3072,6 +3189,8 @@ function setActive(idx: number): void {
   state.userPaused = false;
   const cur = state.entries[idx];
   cur.root.classList.add('active');
+  // a poster that was given up gets another round when its video comes up (the next one's too)
+  for (const e of [cur, state.entries[idx + 1]]) if (e) retryPicture(e.poster);
   syncAuthor(cur);
   // the first video of a signed-in visit starts by itself (start() plays it); otherwise play here –
   // or, before "Tap to start", get it ready (fresh play URLs if needed, first frames) so the tap is instant
