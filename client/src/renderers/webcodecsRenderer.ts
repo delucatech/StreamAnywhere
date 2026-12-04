@@ -558,6 +558,7 @@ export class WebCodecsRenderer implements Renderer {
         if (drain !== this.audioDrains) return; // a seek or another file since
         this.audioDraining = false;
         this.audioEos = true;
+        this.audio?.drain(); // at another speed: the end of the sound still inside the stretcher
       };
       ad.flush().then(drained, drained);
     }

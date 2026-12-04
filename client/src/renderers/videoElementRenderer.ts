@@ -234,6 +234,12 @@ export class VideoElementRenderer implements Renderer {
     this.video.volume = v;
   }
   setRate(rate: number): void {
+    // Faster or slower at the same pitch (the browsers' default; said outright, also under the
+    // names older Safari and Firefox know it by), so a sped-up voice does not turn into a chipmunk's.
+    const v = this.video as HTMLVideoElement & { webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean };
+    v.preservesPitch = true;
+    if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = true;
+    if ('mozPreservesPitch' in v) v.mozPreservesPitch = true;
     // the default too: a new source resets playbackRate to it
     this.video.defaultPlaybackRate = rate;
     this.video.playbackRate = rate;

@@ -434,6 +434,25 @@ button {
   gap: 6px;
   align-items: center;
 }
+/* The column travels with its video (feed.ts placeActions): while the track is off its resting
+   place, the column and a copy of it for the other video on screen (.actions-ghost, in the same
+   spot, never pressed) are translated like the track - by the drag, then with its snap (the same
+   curve and time as .track.snapping). The wrapper only matters on wide screens (theater.css). */
+.actions-wrap {
+  display: contents;
+}
+.actions-wrap.moving .actions {
+  will-change: transform;
+}
+.actions.snapping {
+  transition: transform 0.32s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.actions-ghost {
+  pointer-events: none;
+}
+.actions-ghost.off {
+  display: none;
+}
 .act {
   width: 60px;
   border: 0;
@@ -474,7 +493,8 @@ button {
   font-weight: 600;
 }
 /* the author's @name under the avatar: one line, cut to the column's width */
-#actAuthorLabel {
+#actAuthorLabel,
+.actions-ghost [data-act='actAuthorLabel'] {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -542,7 +562,8 @@ button {
 .app.fullwindow .chips,
 .app.fullwindow .context,
 .app.fullwindow .bottombar,
-.app.fullwindow .actions {
+.app.fullwindow .actions,
+.app.fullwindow .actions-wrap {
   display: none;
 }
 .fs-exit {
@@ -2189,6 +2210,12 @@ button {
 .app:not(.wide) .context,
 .app:not(.wide) .actions {
   transition: opacity 0.2s;
+}
+/* (the column's slide with its video goes on beside the fade) */
+.app:not(.wide) .actions.snapping {
+  transition:
+    transform 0.32s cubic-bezier(0.22, 0.61, 0.36, 1),
+    opacity 0.2s;
 }
 .app.comments-open:not(.wide) .topbar,
 .app.comments-open:not(.wide) .chips,

@@ -93,6 +93,8 @@ const el = {
   contextBack: $<HTMLButtonElement>('contextBack'),
   contextClose: $<HTMLButtonElement>('contextClose'),
   searchBtn: $<HTMLButtonElement>('searchBtn'),
+  actions: $('actions'),
+  actionsWrap: $('actionsWrap'),
   actAuthor: $<HTMLButtonElement>('actAuthor'),
   actAuthorImg: $<HTMLImageElement>('actAuthorImg'),
   actAuthorLabel: $('actAuthorLabel'),
@@ -1020,8 +1022,9 @@ function toggleAutoscroll(): void {
 // ---------- playback speed ----------
 // 1× on every visit (not remembered); applies to every player on the page, at once, keeping the
 // position. The Speed action (or S) opens the choices over a faded screen; a tap outside keeps the
-// current one. The WebCodecs path plays the sound faster rather than time-stretching it, so the
-// pitch rises with the speed (Web Audio has no pitch-preserving rate).
+// current one. The sound keeps its pitch at every speed, like TikTok's or YouTube's: a <video>
+// does that by itself, and the WebCodecs path time-stretches the decoded sound (media/timeStretch.ts)
+// instead of playing it faster, which made voices sound like chipmunks.
 let speed = 1;
 const fmtSpeed = (r: number): string => `${r}×`;
 function setSpeed(r: number): void {
@@ -3135,17 +3138,43 @@ function avatarsAhead(): void {
   }
 }
 
+/**
+ * The parts of an action column that tell about one video. There are two columns: the one that
+ * acts on the video in view, and the copy that travels with the other video on screen while the
+ * track moves (see "the action column travels with its video").
+ */
+interface ActColumn {
+  author: HTMLButtonElement;
+  authorImg: HTMLImageElement;
+  authorLabel: HTMLElement;
+  follow: HTMLElement;
+  likes: HTMLElement;
+  likesLabel: HTMLElement;
+  comments: HTMLElement;
+  commentsLabel: HTMLElement;
+}
+const liveColumn: ActColumn = {
+  author: el.actAuthor,
+  authorImg: el.actAuthorImg,
+  authorLabel: el.actAuthorLabel,
+  follow: el.actFollow,
+  likes: el.actLikes,
+  likesLabel: el.actLikesLabel,
+  comments: el.actComments,
+  commentsLabel: el.actCommentsLabel,
+};
+
 /** The author button beside the video: its avatar, and its @name under it ("Profile" until it is known). */
-function syncAuthor(entry: Entry): void {
+function syncAuthor(entry: Entry, col: ActColumn = liveColumn): void {
   const a = entry.item.author;
   wantAvatar(entry);
-  if (a.avatar) el.actAuthorImg.src = a.avatar;
-  else el.actAuthorImg.removeAttribute('src');
-  el.actAuthor.disabled = !a.uniqueId;
-  el.actAuthorLabel.textContent = a.uniqueId ? `@${a.uniqueId}` : a.nickname || 'Profile';
-  el.actAuthor.title = a.uniqueId ? `@${a.uniqueId}: who posted this video (P)` : 'Who posted this video (P)';
-  syncFollow(entry);
-  syncStats(entry);
+  if (a.avatar) col.authorImg.src = a.avatar;
+  else col.authorImg.removeAttribute('src');
+  col.author.disabled = !a.uniqueId;
+  col.authorLabel.textContent = a.uniqueId ? `@${a.uniqueId}` : a.nickname || 'Profile';
+  col.author.title = a.uniqueId ? `@${a.uniqueId}: who posted this video (P)` : 'Who posted this video (P)';
+  syncFollow(entry, col);
+  syncStats(entry, col);
 }
 
 /**
@@ -3154,24 +3183,24 @@ function syncAuthor(entry: Entry): void {
  * signed-in feed, Instagram's when its feed or an earlier follow told the server; where nothing
  * says, the badge shows, and a tap on an account already followed just takes it away.
  */
-function syncFollow(entry: Entry | undefined): void {
+function syncFollow(entry: Entry | undefined, col: ActColumn = liveColumn): void {
   const a = entry?.item.author;
   const can = Boolean(P.follow && a?.uniqueId && state.session?.state === 'logged_in');
   const s = a ? followStateOf(a) : undefined;
   const followed = s === 'following' || s === 'friends' || s === 'requested';
-  el.actFollow.classList.toggle('hidden', !can || followed);
-  el.actFollow.title = a?.uniqueId ? `Follow @${a.uniqueId}` : 'Follow this account';
+  col.follow.classList.toggle('hidden', !can || followed);
+  col.follow.title = a?.uniqueId ? `Follow @${a.uniqueId}` : 'Follow this account';
 }
 
 /** The video's likes and comments beside it (an item without the count shows no row). */
-function syncStats(entry: Entry): void {
+function syncStats(entry: Entry, col: ActColumn = liveColumn): void {
   const { likes, comments } = entry.item.stats;
-  el.actLikes.classList.toggle('hidden', likes === undefined);
-  el.actLikesLabel.textContent = likes === undefined ? '' : fmtCount(likes);
-  el.actLikes.title = likes === undefined ? 'Likes' : `${likes.toLocaleString()} likes`;
-  el.actComments.classList.toggle('hidden', comments === undefined);
-  el.actCommentsLabel.textContent = comments === undefined ? '' : fmtCount(comments);
-  el.actComments.title = comments === undefined ? 'Comments' : `${comments.toLocaleString()} comments`;
+  col.likes.classList.toggle('hidden', likes === undefined);
+  col.likesLabel.textContent = likes === undefined ? '' : fmtCount(likes);
+  col.likes.title = likes === undefined ? 'Likes' : `${likes.toLocaleString()} likes`;
+  col.comments.classList.toggle('hidden', comments === undefined);
+  col.commentsLabel.textContent = comments === undefined ? '' : fmtCount(comments);
+  col.comments.title = comments === undefined ? 'Comments' : `${comments.toLocaleString()} comments`;
 }
 
 function setActive(idx: number): void {
@@ -3796,8 +3825,10 @@ function measure(): boolean {
   return true;
 }
 function placeTrack(animate: boolean): void {
+  const from = animate ? renderedY() : 0;
   el.track.classList.toggle('snapping', animate);
   el.track.style.transform = `translate3d(0, ${padTop - trackIdx * itemH + offset}px, 0)`;
+  placeActions(animate, from);
 }
 /** Puts the track on a panel at once (a reload). */
 function jumpTo(idx: number): void {
@@ -3808,10 +3839,132 @@ function jumpTo(idx: number): void {
 }
 /** Slides the track to a panel and makes it the one playing. */
 function snapTo(idx: number): void {
+  const from = renderedY();
+  // the video leaving keeps its action column on the way out: the copy takes it over as it stands
+  if (idx !== state.active) ghostShows(state.active);
   trackIdx = idx;
   offset = 0;
-  placeTrack(true);
+  el.track.classList.add('snapping');
+  el.track.style.transform = `translate3d(0, ${padTop - trackIdx * itemH}px, 0)`;
   setActive(idx);
+  placeActions(true, from);
+}
+
+// ---------- the action column travels with its video ----------
+// There is one action column, and it acts on the video in view. On screen it belongs to that
+// video like TikTok's: it moves up and down with it, and the video coming in brings its own. So
+// whenever the track is off its resting place a copy of the column (not to be pressed, filled in
+// for the other video on screen) stands in for the second one, and both get the track's movement:
+// its drag offset while a finger or the mouse holds it, its snap (same curve, same time) after.
+// When a move makes another video the one in view, the column takes that video's place and the
+// copy the one of the video leaving, in the same instant, so nothing jumps.
+const ghost = document.createElement('div');
+ghost.className = 'actions actions-ghost off';
+ghost.setAttribute('aria-hidden', 'true');
+ghost.inert = true;
+el.actionsWrap.appendChild(ghost);
+/** The video the copy stands for (-1 = none: the copy is off) */
+let ghostIdx = -1;
+let actionsRestTimer = 0;
+/** Fills the copy in for the video at `idx`: the column as it stands, with that video's author and counts. */
+function ghostShows(idx: number): void {
+  const entry = state.entries[idx];
+  if (!entry) {
+    ghostIdx = -1;
+    ghost.classList.add('off');
+    return;
+  }
+  if (ghostIdx === idx) return;
+  ghost.replaceChildren(...Array.from(el.actions.children, (c) => c.cloneNode(true)));
+  // an id belongs to the column that is pressed; the copy's parts go by data-act (feed.css styles both)
+  const part = <T extends HTMLElement>(id: string): T => ghost.querySelector<T>(`[data-act="${id}"]`)!;
+  for (const n of ghost.querySelectorAll<HTMLElement>('[id]')) {
+    n.dataset.act = n.id;
+    n.removeAttribute('id');
+  }
+  if (idx !== state.active) {
+    syncAuthor(entry, {
+      author: part('actAuthor'),
+      authorImg: part('actAuthorImg'),
+      authorLabel: part('actAuthorLabel'),
+      follow: part('actFollow'),
+      likes: part('actLikes'),
+      likesLabel: part('actLikesLabel'),
+      comments: part('actComments'),
+      commentsLabel: part('actCommentsLabel'),
+    });
+  }
+  ghostIdx = idx;
+  ghost.classList.remove('off');
+}
+function columnY(node: HTMLElement, y: number, animate: boolean): void {
+  node.classList.toggle('snapping', animate);
+  node.style.transform = y ? `translate3d(0, ${y}px, 0)` : '';
+}
+/** The track is where it belongs: one column, in its place. */
+function restActions(): void {
+  clearTimeout(actionsRestTimer);
+  actionsRestTimer = 0;
+  ghostShows(-1);
+  columnY(el.actions, 0, false);
+  el.actionsWrap.classList.remove('moving');
+}
+/**
+ * Moves the columns with the track. `animate`: the track snaps from `from` (its translation as
+ * rendered) to its resting place; otherwise it was put where it is at once (a drag, a resize).
+ */
+function placeActions(animate: boolean, from: number): void {
+  const live = state.active;
+  const dragging = gesture?.axis === 'y';
+  if (live < 0 || (!animate && !dragging)) {
+    restActions();
+    return;
+  }
+  clearTimeout(actionsRestTimer);
+  actionsRestTimer = 0;
+  const restOf = (i: number): number => padTop - i * itemH;
+  const to = padTop - trackIdx * itemH + offset;
+  el.actionsWrap.classList.add('moving');
+  if (!animate) {
+    // held: the column is as far off its place as its video, and the neighbour showing brings its own
+    const y = to - restOf(live);
+    if (y) ghostShows(live + (y < 0 ? 1 : -1));
+    columnY(el.actions, y, false);
+    if (ghostIdx >= 0) columnY(ghost, to - restOf(ghostIdx), false);
+    return;
+  }
+  // a snap: both start where the track is now, and arrive with it
+  columnY(el.actions, from - restOf(live), false);
+  if (ghostIdx >= 0) columnY(ghost, from - restOf(ghostIdx), false);
+  void el.actions.offsetHeight; // the starting places count before the slide begins
+  columnY(el.actions, to - restOf(live), true);
+  if (ghostIdx >= 0) columnY(ghost, to - restOf(ghostIdx), true);
+  startSlidesTogether();
+  // the column's own slide says when it is over; the timer is for a slide that never ran (nothing to move)
+  actionsRestTimer = window.setTimeout(restActions, SNAP_MS + 400);
+}
+el.actions.addEventListener('transitionend', (e) => {
+  if (e.target === el.actions && e.propertyName === 'transform' && actionsRestTimer) restActions();
+});
+/**
+ * The track's slide and the columns' begin on the same tick of the page's clock. Left alone, each
+ * begins with the frame that picks it up, and the track (always on its own layer) and the columns
+ * did not get the same one: the icons trailed their video by a frame or more.
+ */
+function startSlidesTogether(): void {
+  try {
+    void el.actions.offsetHeight; // the slides exist from here on
+    const now = document.timeline.currentTime;
+    if (now === null) return;
+    for (const node of [el.track, el.actions, ghost]) {
+      for (const a of node.getAnimations()) {
+        // only the ones that have just been made (no start yet): a slide already under way keeps its own
+        if (a instanceof CSSTransition && a.transitionProperty === 'transform' && a.startTime === null) a.startTime = now;
+      }
+    }
+  } catch {
+    /* a browser without these: the slides start by themselves, a frame apart at most */
+  }
 }
 /** The track's translation as rendered right now (mid-snap it is between two panels). */
 function renderedY(): number {

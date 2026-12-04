@@ -398,8 +398,22 @@
   right: 18px;
   left: 18px;
 }
+/* The column's place beside the panel: as tall as the feed's clip window, the column centred in
+   it. While the track moves, the column and its copy for the other video (one over the other, in
+   the same cell) slide through it and are cut off at its edges like the panels at the feed's. */
+.wide .actions-wrap {
+  display: grid;
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: center;
+  height: var(--feed-h);
+}
+.wide .actions-wrap.moving {
+  overflow: hidden;
+}
 .wide .actions {
   position: static;
+  grid-area: 1 / 1;
   flex: 0 0 auto;
   align-self: center;
   gap: 8px;
@@ -422,7 +436,8 @@
   filter: none;
 }
 /* the Up next panel's switch is the auto-scroll control here; the column's button would say the same twice */
-.wide #actAuto {
+.wide #actAuto,
+.wide .actions-ghost [data-act='actAuto'] {
   display: none;
 }
 /* a switched-on action (Auto, a speed other than 1×) keeps the accent here too: this rule comes after

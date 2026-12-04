@@ -137,7 +137,10 @@
           <main id="feed" class="feed" tabindex="0" aria-label="Video feed"><div id="track" class="track"></div></main>
         </div>
 
-        <!-- right-hand action column (acts on the video in view) -->
+        <!-- right-hand action column (acts on the video in view). It travels with its video: while the
+             track moves, feed.ts puts a copy for the other video on screen into this wrapper and
+             slides both with the track. -->
+        <div class="actions-wrap" id="actionsWrap">
         <aside class="actions" id="actions">
           <!-- the avatar, with the follow "+" on its lower edge (TikTok's) while the signed-in account does not follow this one -->
           <div class="act-author">
@@ -153,6 +156,7 @@
           <button class="act" id="actSpeed" type="button" title="Playback speed (S)"><span class="ico" id="actSpeedIco">1×</span><small>Speed</small></button>
           <button class="act" id="actFull" type="button" title="Full screen (F)"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M4 15v5h5" /><path d="M20 15v5h-5" /></svg></span><small>Full</small></button>
         </aside>
+        </div>
       </div>
 
       <!-- Full screen (the Full action / F): the only control left over the video; leaves full screen -->

@@ -10,6 +10,7 @@
  */
 
 import { mixToStereo, needsStereoDownmix } from './downmix';
+import { TimeStretcher, type StretchOutput } from './timeStretch';
 
 export interface PlaybackClock {
   /** Start (or re-base) the clock at the given media time, in microseconds. Resolves false if the clock could not start. */
@@ -66,16 +67,47 @@ export class WallClock implements PlaybackClock {
  */
 const CONTIGUOUS_TOLERANCE_S = 0.004;
 
+/** One decoded chunk: its samples (as planes until a buffer is made of them, which then holds them) and where it belongs */
+interface Chunk {
+  planes?: Float32Array<ArrayBuffer>[];
+  buffer?: AudioBuffer;
+  frames: number;
+  sampleRate: number;
+  mediaUs: number;
+}
+
+interface StretchRun {
+  stretcher: TimeStretcher;
+  /** Media time of the first chunk, and the frames taken since (the next chunk is expected right after them) */
+  startUs: number;
+  inFrames: number;
+  /** Media time the next output of the stretcher starts at */
+  outUs: number;
+  sampleRate: number;
+  channels: number;
+}
+
 export class AudioSink implements PlaybackClock {
   ctx: AudioContext;
   private gain: GainNode;
   private baseCtxTime = 0;
   private baseMediaUs = 0;
   private started = false;
-  /** Media seconds per context second: the buffers play at this rate (pitch follows; Web Audio has no time-stretch) */
+  /**
+   * Media seconds per context second. At any rate but 1 the sound is time-stretched first
+   * (timeStretch.ts: faster or slower at its own pitch, like a <video> at another rate) and the
+   * stretched buffers play as they are; a buffer is never played faster, which would raise its pitch.
+   */
   private rate = 1;
-  /** What is playing or scheduled, with the media time each buffer starts at (re-scheduled when the rate changes) */
-  private sources = new Map<AudioBufferSourceNode, { buffer: AudioBuffer; mediaUs: number }>();
+  /** What is playing or scheduled */
+  private sources = new Set<AudioBufferSourceNode>();
+  /**
+   * The decoded sound that has not played out yet, as it came from the decoder: a change of speed
+   * stretches it again from the playhead on (what is on the timeline was made for the old rate).
+   */
+  private kept: Chunk[] = [];
+  /** The stretch in progress: chunks that follow each other go through one stretcher, which joins them */
+  private run?: StretchRun;
   private pending: AudioData[] = [];
   /** Context time at which the last scheduled chunk ends; the next contiguous chunk starts exactly there */
   private nextStartTime = -1;
@@ -204,12 +236,25 @@ export class AudioSink implements PlaybackClock {
       return;
     }
     const nowUs = this.currentMediaUs();
-    const queued = [...this.sources.values()].sort((a, b) => a.mediaUs - b.mediaUs);
+    this.forget();
+    const queued = this.kept;
     this.stopScheduled();
+    this.kept = queued;
     this.baseMediaUs = nowUs;
     this.baseCtxTime = this.ctx.currentTime + 0.02;
     this.rate = rate;
-    for (const q of queued) this.scheduleBuffer(q.buffer, q.mediaUs);
+    for (const q of queued) this.place(q);
+  }
+
+  /**
+   * The end of the sound (the decoder has given everything back): the last few hundredths of a
+   * second a stretch still holds go on the timeline.
+   */
+  drain(): void {
+    const run = this.run;
+    if (!run || !this.started) return;
+    this.run = undefined;
+    this.emit(run, run.stretcher.drain());
   }
 
   async pause(): Promise<void> {
@@ -271,9 +316,10 @@ export class AudioSink implements PlaybackClock {
       // 7.1 and other layouts Web Audio would cut to their first two channels (no centre = no dialogue)
       const out = needsStereoDownmix(channels) ? mixToStereo(planes, frames) : planes;
       if (out !== planes) this.downmixedFrom = channels;
-      const buffer = this.ctx.createBuffer(out.length, frames, data.sampleRate);
-      out.forEach((plane, ch) => buffer.copyToChannel(plane, ch));
-      this.scheduleBuffer(buffer, data.timestamp);
+      const chunk: Chunk = { planes: out, frames, sampleRate: data.sampleRate, mediaUs: data.timestamp };
+      this.forget();
+      this.kept.push(chunk);
+      this.place(chunk);
     } catch (e) {
       this.lastError = (e as Error).message;
       this.droppedChunks++;
@@ -283,7 +329,65 @@ export class AudioSink implements PlaybackClock {
     }
   }
 
-  /** Places one buffer (the sound from media time `mediaUs` on) on the context's timeline at the current rate. */
+  /** Chunks that have played out are no longer kept. */
+  private forget(): void {
+    const headUs = this.currentMediaUs();
+    let n = 0;
+    while (n < this.kept.length && this.kept[n].mediaUs + (this.kept[n].frames / this.kept[n].sampleRate) * 1e6 < headUs) n++;
+    if (n) this.kept.splice(0, n);
+  }
+
+  /** One decoded chunk goes on the timeline: as it is at normal speed, through the stretcher otherwise. */
+  private place(chunk: Chunk): void {
+    if (this.rate === 1) {
+      this.run = undefined;
+      if (!chunk.buffer) {
+        const buffer = this.ctx.createBuffer(chunk.planes!.length, chunk.frames, chunk.sampleRate);
+        chunk.planes!.forEach((plane, ch) => buffer.copyToChannel(plane, ch));
+        chunk.buffer = buffer;
+        chunk.planes = undefined; // the buffer holds the samples from here on
+      }
+      this.scheduleBuffer(chunk.buffer, chunk.mediaUs);
+      return;
+    }
+    const planes = chunk.planes ?? Array.from({ length: chunk.buffer!.numberOfChannels }, (_, ch) => chunk.buffer!.getChannelData(ch));
+    const sr = chunk.sampleRate;
+    let run = this.run;
+    // A chunk that does not follow the one before (a seek, a dropped chunk, timestamps that moved)
+    // starts a stretch of its own, placed at its own timestamp.
+    if (run && (run.sampleRate !== sr || run.channels !== planes.length || Math.abs(chunk.mediaUs - (run.startUs + (run.inFrames / sr) * 1e6)) > CONTIGUOUS_TOLERANCE_S * 1e6)) run = undefined;
+    let skip = 0;
+    if (!run) {
+      // what is already behind the clock is not stretched (the chunk under the playhead: from there on)
+      const headUs = this.currentMediaUs();
+      if (chunk.mediaUs < headUs) skip = Math.round(((headUs - chunk.mediaUs) / 1e6) * sr);
+      if (skip >= chunk.frames) {
+        this.run = undefined;
+        this.droppedChunks++;
+        return;
+      }
+      run = { stretcher: new TimeStretcher(sr, planes.length, this.rate), startUs: chunk.mediaUs, inFrames: skip, outUs: chunk.mediaUs + (skip / sr) * 1e6, sampleRate: sr, channels: planes.length };
+      this.run = run;
+    }
+    run.inFrames += chunk.frames - skip;
+    this.lastScheduledAt = performance.now();
+    this.emit(run, run.stretcher.process(planes, chunk.frames - skip, skip));
+  }
+
+  /** What a stretcher has finished goes on the timeline, right after what it gave before. */
+  private emit(run: StretchRun, out: StretchOutput): void {
+    if (!out.frames) return;
+    const buffer = this.ctx.createBuffer(run.channels, out.frames, run.sampleRate);
+    for (let ch = 0; ch < run.channels; ch++) buffer.copyToChannel(out.planes[ch].subarray(0, out.frames), ch);
+    this.scheduleBuffer(buffer, run.outUs);
+    run.outUs += (out.frames / run.sampleRate) * 1e6 * run.stretcher.rate;
+  }
+
+  /**
+   * Places one buffer on the context's timeline: the sound from media time `mediaUs` on, which at
+   * the current rate lasts the buffer's own length there (a stretched buffer covers `rate` times
+   * as much media time as it lasts).
+   */
   private scheduleBuffer(buffer: AudioBuffer, mediaUs: number): void {
     const rate = this.rate;
     const nominal = this.baseCtxTime + (mediaUs - this.baseMediaUs) / 1e6 / rate;
@@ -294,13 +398,12 @@ export class AudioSink implements PlaybackClock {
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
-    src.playbackRate.value = rate;
     src.connect(this.gain);
     src.onended = () => this.sources.delete(src);
     // A chunk whose start is already behind the clock (or before context time 0, which start()
     // rejects) plays from the matching offset instead of being placed in the past.
     if (when < now) {
-      const offset = (now - when) * rate; // seconds into the buffer, which plays `rate` times faster
+      const offset = now - when; // seconds into the buffer
       if (offset >= buffer.duration) {
         this.droppedChunks++;
         this.nextStartTime = -1;
@@ -310,20 +413,19 @@ export class AudioSink implements PlaybackClock {
     } else {
       src.start(when);
     }
-    const durationS = buffer.duration / rate; // on the context's timeline
-    this.nextStartTime = when + durationS;
-    this.sources.set(src, { buffer, mediaUs });
+    this.nextStartTime = when + buffer.duration;
+    this.sources.add(src);
     this.scheduledChunks++;
     this.lastScheduledAt = performance.now();
     if (this.firstScheduledUs < 0 || mediaUs < this.firstScheduledUs) this.firstScheduledUs = mediaUs;
-    const endUs = mediaUs + Math.round(buffer.duration * 1e6);
+    const endUs = mediaUs + Math.round(buffer.duration * rate * 1e6);
     this.scheduledUntilUs = Math.max(this.scheduledUntilUs, endUs);
     this.playableUntilUs = Math.max(this.playableUntilUs, endUs);
   }
 
   /** Stop every buffer that is playing or scheduled; chunks still waiting in `pending` are kept. */
   private stopScheduled(): void {
-    for (const s of this.sources.keys()) {
+    for (const s of this.sources) {
       try {
         s.onended = null;
         s.stop();
@@ -332,6 +434,8 @@ export class AudioSink implements PlaybackClock {
       }
     }
     this.sources.clear();
+    this.kept = [];
+    this.run = undefined;
     this.scheduledUntilUs = 0;
     this.playableUntilUs = 0;
     this.firstScheduledUs = -1;
