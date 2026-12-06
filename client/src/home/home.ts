@@ -320,6 +320,8 @@ function warmAppPage(): void {
  *    asked for is the one the app will show (For You for a signed-in account, else Explore);
  *  - an app whose feed this device holds is only warmed: the server tops that feed's stock up in
  *    the background when it is low, so the app finds fresh videos when it is opened.
+ * Instagram is never warmed: there the server works as the viewer's own account in a browser, and
+ * that happens only while Instagram is open (the server ignores a warm-up for it as well).
  */
 const RESUME_MAX_AGE = 7 * 24 * 3600_000;
 const PREFETCH_EVERY = 10 * 60_000;
@@ -362,6 +364,7 @@ async function prefetchFeeds(tries = 0): Promise<void> {
     const want = wantedFeed(p);
     try {
       if (hasSavedFeed(p.id)) {
+        if (p.id === 'instagram') continue;
         await api.feed({ platform: p.id, source: want.source, category: want.category, count: 1, warm: true });
         continue;
       }

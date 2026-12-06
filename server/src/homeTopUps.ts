@@ -13,6 +13,11 @@
  * pressure and nothing heavy is running (`noRoom` says what is in the way), runs alone until its
  * work is done, and is dropped when the server stayed busy for too long - the app then loads its
  * own feed when it is opened, as it does without a home screen.
+ *
+ * Instagram is not in this queue at all (since 2026-12-06): its work is a browser acting as the
+ * viewer's account, and Instagram ended that account's session after the home screen had started
+ * six sign-in checks in twelve days with nobody opening the app. Instagram is contacted only when
+ * Instagram is opened (index.ts: the feed route's warm/prefetch branch and the session badge).
  */
 import { track } from './activity';
 export interface TopUpJob {
@@ -20,7 +25,7 @@ export interface TopUpJob {
   key: string;
   /** For the log: "instagram foryou" */
   what: string;
-  /** The headless browser this job works in: that browser being open is not in its way */
+  /** The headless browser this job works in: that browser being open is not in its way (no job uses Instagram's any more) */
   uses?: 'tiktok' | 'instagram';
   /** Starts the top-up (a sign-in check may come first); false when there was nothing to do */
   start: () => Promise<boolean> | boolean;

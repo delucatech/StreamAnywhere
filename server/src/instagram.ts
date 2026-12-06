@@ -1622,6 +1622,14 @@ export function accountFromAnswer(status: number, text: string): InstagramAccoun
   const hint = bodyHint(msg || text);
   const said = `Instagram answered ${status}${hint ? ' "' + hint + '"' : ''}`;
   if (status === 200 && u && typeof u.username === 'string') return { ok: true, loggedIn: true, username: u.username, name: u.full_name || u.first_name || undefined, avatar: u.profile_pic_url || undefined };
+  // The settings form's data without the account's name in it (seen from the VM 2026-12-04:
+  // `{"form_data":{"first_name":…,"gender":…` and no username), or cut off mid-JSON: Instagram serves
+  // that form to nobody but its owner, so it is a sign-in all the same - the caller names the account
+  // from what it knows. (Read as "no verdict" it sent the check on to the account settings page for
+  // nothing.)
+  if (status === 200 && (json ? json.form_data && typeof json.form_data === 'object' : /^\s*\{\s*"form_data"\s*:\s*\{/.test(text))) {
+    return { ok: true, loggedIn: true, username: /"username"\s*:\s*"([\w.]{1,40})"/.exec(text)?.[1], name: u?.full_name || u?.first_name || undefined };
+  }
   if (/checkpoint_required|challenge_required/i.test(msg)) return { ok: false, loggedIn: false, checkpoint: true, error: said };
   if (/useragent mismatch/i.test(hint)) return { ok: false, loggedIn: false, uaMismatch: true, error: `${said} (the cookies were made by another browser identity than the one this server presents)` };
   if (status === 429 || /please wait a few minutes/i.test(hint)) return { ok: false, loggedIn: false, limited: true, error: said };
@@ -1647,8 +1655,13 @@ async function sessionCookieGone(p: Page): Promise<boolean> {
  * only a signed-in account can stay on. `userAgent` is the identity of the browser the cookies came
  * from. With no cookies the browser's current ones are checked. A conclusive "signed out" removes the
  * cookies again; an inconclusive answer (ok:false) leaves them in.
+ *
+ * `settingsPage: false` asks the API only. The account settings page is the most sensitive page of an
+ * account to open from a server's address, so it is kept for the checks a person asked for (pasting
+ * cookies, "Check again") and for a feed that was sent to the login page; the routine check of a
+ * saved sign-in after a server start does without it (the Reels page then settles what the API left open).
  */
-export async function checkInstagramAccount(cookies?: ParsedCookie[], userAgent?: string): Promise<InstagramAccount> {
+export async function checkInstagramAccount(cookies?: ParsedCookie[], userAgent?: string, settingsPage = true): Promise<InstagramAccount> {
   try {
     return await withPage(async (p) => {
       if (userAgent) await applyUserAgent(p, userAgent);
@@ -1665,11 +1678,13 @@ export async function checkInstagramAccount(cookies?: ParsedCookie[], userAgent?
       if (!acc.ok && !acc.checkpoint && !acc.uaMismatch) {
         // The API call was refused (429 for a datacenter address): ask through a page instead. (A checkpoint
         // or the wrong browser identity is a verdict already: the page could only say "login" to those.)
-        note(`account check: API answered ${r.status} "${bodyHint(r.text) || '(empty body)'}"; trying the settings page`);
+        note(`account check: API answered ${r.status} "${bodyHint(r.text) || '(empty body)'}"; ${settingsPage ? 'trying the settings page' : 'the settings page is not opened for a routine check'}`);
         const apiLimited = Boolean(acc.limited);
-        const viaPage = await accountFromSettingsPage(p, cookies);
-        // An inconclusive page keeps what the API said about the address.
-        acc = viaPage.ok || viaPage.limited || viaPage.checkpoint ? viaPage : { ...viaPage, limited: apiLimited, uaMismatch: acc.uaMismatch, error: `${viaPage.error}; ${acc.error}` };
+        if (settingsPage) {
+          const viaPage = await accountFromSettingsPage(p, cookies);
+          // An inconclusive page keeps what the API said about the address.
+          acc = viaPage.ok || viaPage.limited || viaPage.checkpoint ? viaPage : { ...viaPage, limited: apiLimited, uaMismatch: acc.uaMismatch, error: `${viaPage.error}; ${acc.error}` };
+        }
         // Instagram deletes the session cookie of a sign-in it rejects (seen with bad cookies): that settles
         // it whatever the pages said - and a login redirect that leaves the cookie in place, while Instagram
         // is limiting the address, is no verdict on the cookies.
@@ -1678,7 +1693,7 @@ export async function checkInstagramAccount(cookies?: ParsedCookie[], userAgent?
         if (!acc.ok && gone) acc = { ok: true, loggedIn: false, error: 'Instagram deleted the session cookie' };
         else if (acc.ok && !acc.loggedIn && !gone && apiLimited) acc = { ok: false, loggedIn: false, limited: true, error: `${acc.error}, but Instagram kept the session cookie while limiting this server's address (no verdict)` };
       }
-      lastCheck = { at: new Date().toISOString(), api: r.status, outcome: acc.ok ? (acc.loggedIn ? 'signed in as @' + acc.username : 'signed out (' + acc.error + ')') : 'inconclusive (' + acc.error + ')' };
+      lastCheck = { at: new Date().toISOString(), api: r.status, outcome: acc.ok ? (acc.loggedIn ? (acc.username ? 'signed in as @' + acc.username : 'signed in (the answer did not name the account)') : 'signed out (' + acc.error + ')') : 'inconclusive (' + acc.error + ')' };
       note(`account check: API ${r.status} -> ${lastCheck.outcome}`);
       // Cookies that stay in use (signed in, or kept provisionally): what is remembered about follows is this account's.
       const owner = cookies && !(acc.ok && !acc.loggedIn) ? cookies.find((c) => c.name === 'ds_user_id')?.value || cookies.find((c) => c.name === 'sessionid')?.value.split(/%3A|:/i)[0] : undefined;

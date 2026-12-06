@@ -828,7 +828,8 @@ comes next:
 **`/`** (`home.html`) is an iPad-style home screen: one icon per platform (TikTok, YouTube, Instagram, Facebook) plus the
 Video Library and the lab player, a dock, and a zoom-from-icon animation into `feed.html?platform=…`; the feed's Home
 button (top left) zooms back. A green badge on an icon means that platform is signed in on the
-server. The page has a web-app manifest, so it can be added to a phone's or tablet's home screen
+server (for Instagram after a server start: a sign-in is *saved* there; Instagram itself is only
+asked once the app is opened, see [Instagram](#instagram)). The page has a web-app manifest, so it can be added to a phone's or tablet's home screen
 and runs full screen. Platforms are declared once in `client/src/platforms.ts` (name, colours, icon,
 categories); the feed page reads `?platform=` and labels, colours and routes itself accordingly.
 
@@ -1349,7 +1350,21 @@ sends them. `/api/session/log?platform=youtube` shows the steps.
 
 Same idea as the other two platforms, but Instagram **requires a sign-in**: the feed page opens the
 sign-in panel instead of a feed, and the server answers every Instagram request with 401 until the
-saved cookies check out. Why there is no guest mode, measured 2026-10-13 from the dev machine:
+saved cookies check out.
+
+**Instagram is contacted only while Instagram is open.** Everything the server does there is a
+headless browser acting as your account from the server's address, which is exactly what
+Instagram's abuse checks look for, so nothing starts it on its own: the home screen's badge reports
+what the server knows from its files (a saved sign-in, the account Instagram last confirmed for it),
+and the home screen's warm-ups and prefetches hand out at most what is already in stock - no
+sign-in check, no top-up, no browser start. The check of a saved sign-in runs when the feed or the
+Profile panel of Instagram is opened; fills go on for a short while after the last request of a
+viewer, as for every stock, and then stop. (Until 2026-12-06 the home screen queued a sign-in check
+after every server start. The VM's journal for twelve days: six such checks, two of them reaching
+the account settings page, against one real visit of the app - then Instagram ended the session and
+asked the account for a new password.)
+
+Why there is no guest mode, measured 2026-10-13 from the dev machine:
 
 - **Every Instagram API refuses guests** (`/api/v1/...`, `web_profile_info`, tags, search, clips all
   answer 401 `require_login`, also when called from inside a real instagram.com page) and yt-dlp's
@@ -1405,13 +1420,18 @@ headless browser presents that identity (with matching client hints for Chrome/E
 browser you exported with, and export the whole file: a thin export (no `mid`, `ig_did`, `datr`) is
 accepted with a warning.
 
-The cookies are loaded into the headless browser and **checked at once**, in three steps, because
+The cookies are loaded into the headless browser and **checked at once**, in three steps (the
+routine check of a saved sign-in after a server start takes steps 1 and 3 only: the account settings
+page is opened for a check somebody asked for - pasted cookies, "Check again" - or after a feed was
+sent to the login page), because
 Instagram refuses its account API from a datacenter address (2026-10-13: the GCP VM got **429 at
 once** for `/api/v1/accounts/current_user/`, while the dev machine got a plain 401 for bad cookies):
 
 1. the account API - `/api/v1/accounts/edit/web_form_data/`, asked from inside the page
    (`current_user` answers with the web app's HTML since 2026-10, in a real signed-in Chrome too) -
-   200 names the account; `login_required` (401/403) = bad cookies, refused (verified);
+   200 names the account (the form's data without a `username` in it, seen 2026-12-04, is a sign-in
+   too: the account is then named from the last confirmation); `login_required` (401/403) = bad
+   cookies, refused (verified);
    a 429, or its throttle text ("Please wait a few minutes…", which can come with `require_login: true`
    for good cookies too) says nothing about the cookies;
 2. the settings page `/accounts/edit/` - only a signed-in account stays on it (and the page names the

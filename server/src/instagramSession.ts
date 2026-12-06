@@ -261,8 +261,19 @@ function markLoggedIn(acc: InstagramAccount, how: string, verified = true): void
   s.checkedAt = Date.now();
   probed = true;
   clearRetry();
-  if (verified && acc.username) rememberVerified(acc.username);
+  if (verified && acc.username && !/^user\d+$/.test(acc.username)) rememberVerified(acc.username);
   log(`signed in as @${s.username} (${how})`);
+}
+
+/**
+ * A "signed in" answer that did not name the account (the settings form's data comes without the
+ * username at times): named from what Instagram confirmed for these cookies before, else by the id
+ * they carry - the Reels page names it properly later (confirmSignedIn).
+ */
+function named(acc: InstagramAccount, cookies: ParsedCookie[]): InstagramAccount {
+  if (acc.username) return acc;
+  const id = cookiesLookSignedIn(cookies).userId;
+  return { ...acc, username: earlierVerified(id) || placeholderName(id) };
 }
 
 function forget(reason: string | undefined, deleteFile: boolean): void {
@@ -281,8 +292,13 @@ function forget(reason: string | undefined, deleteFile: boolean): void {
   clearRetry();
 }
 
-/** Verifies the saved file against Instagram; only a conclusive answer ends the probing. */
-export async function verifySavedInstagram(force = false): Promise<InstagramAccount | undefined> {
+/**
+ * Verifies the saved file against Instagram; only a conclusive answer ends the probing.
+ * `routine`: the check nobody asked for by name (the first Instagram request after a server start):
+ * the account API only, never the account settings page. What the API leaves open, the cookies' own
+ * shape and the Reels page settle (a provisional sign-in), as they do when Instagram limits the address.
+ */
+export async function verifySavedInstagram(force = false, routine = false): Promise<InstagramAccount | undefined> {
   const cookies = savedInstagramCookies();
   if (!cookies) {
     if (s.state === 'logged_in') forget('The saved Instagram cookies are gone from the server.', false);
@@ -292,15 +308,17 @@ export async function verifySavedInstagram(force = false): Promise<InstagramAcco
   if (!force && s.state === 'logged_in' && Date.now() - (s.checkedAt || 0) < RECHECK_MS) return { ok: true, loggedIn: true, username: s.username, name: s.nickname, avatar: s.avatar };
   const wasIn = s.state === 'logged_in';
   const ua = savedUserAgent();
-  let acc = await checkInstagramAccount(cookies, ua);
+  let acc = await checkInstagramAccount(cookies, ua, !routine);
   // A good sign-in is only dropped on a second "signed out" answer: the first may be a passing refusal.
   if (wasIn && acc.ok && !acc.loggedIn) {
     await new Promise((r) => setTimeout(r, 3000));
-    acc = await checkInstagramAccount(cookies, ua);
+    acc = await checkInstagramAccount(cookies, ua, !routine);
   }
   if (!acc.ok) {
     // Quick retries make Instagram's throttle worse: one more try every 10 minutes, a handful at most.
-    noteInconclusive();
+    // (A routine check asked the API only: when the Reels page then goes to the login page, the full
+    // check may follow at once - instagramSessionLost - instead of being held off by this one.)
+    if (!routine) noteInconclusive();
     if (wasIn) {
       log(`account check gave no verdict (${acc.error}); the saved sign-in is kept`);
       return acc;
@@ -336,7 +354,7 @@ export async function verifySavedInstagram(force = false): Promise<InstagramAcco
     log(`account check gave no verdict (${acc.error}); the saved cookies are kept${final ? ' but not used' : ' and checked again later'}`);
     return acc;
   }
-  if (acc.loggedIn) markLoggedIn(acc, 'saved cookies');
+  if (acc.loggedIn) markLoggedIn(named(acc, cookies), 'saved cookies');
   else {
     log(`Instagram says the saved cookies are signed out (${acc.error || ''}); deleting them`);
     forget('Instagram no longer accepts the saved cookies (signed out or expired). Sign in again with a fresh export.', true);
@@ -354,7 +372,7 @@ function startProbe(deliberate = false): void {
     clearRetry();
   }
   if (probe || probed || !fileExists() || Date.now() < probeRetryAt || probeTries >= PROBE_MAX_TRIES) return;
-  probe = verifySavedInstagram(true)
+  probe = verifySavedInstagram(true, !deliberate)
     .then(() => undefined, (e) => log('probe error: ' + (e as Error).message))
     .finally(() => (probe = undefined));
 }
@@ -368,19 +386,27 @@ export async function ensureInstagramSession(): Promise<boolean> {
   return s.state === 'logged_in';
 }
 
-/** A check of the saved cookies is due (it starts the headless browser): none ran yet, none runs, the pacing allows one. */
-export function instagramWantsProbe(): boolean {
-  return s.state === 'none' && !probe && !probed && fileExists() && Date.now() >= probeRetryAt && probeTries < PROBE_MAX_TRIES;
+/**
+ * The saved cookies as a sign-in nobody has checked since the server started: the account Instagram
+ * last confirmed for them (else the id they carry), read from the files. Instagram is not asked.
+ */
+function savedUnchecked(): string | undefined {
+  if (s.state !== 'none' || probed || !fileExists()) return undefined;
+  const look = cookiesLookSignedIn(savedInstagramCookies() || []);
+  return look.ok ? earlierVerified(look.userId) || placeholderName(look.userId) : undefined;
 }
 
 /**
- * `passive` (the home screen's badge): only what is known - the check of saved cookies is NOT
- * started here (it launches the headless browser; the caller queues it for when the server has room).
+ * `passive` (the home screen's badge): only what is known. The check of saved cookies is NOT started
+ * here and nobody starts it for the home screen: it runs when Instagram is opened (its feed, its
+ * Profile panel). Until then a saved sign-in shows as what it is - saved, not checked yet.
  */
 export async function instagramSessionStatus(recheck = false, passive = false): Promise<SessionStatus> {
   const sup = sessionSupported();
   if (!sup.ok) return { platform: 'instagram', supported: false, state: 'unsupported', error: sup.reason, message: 'Instagram runs in a browser on the server: it needs Chrome or Edge there (set BROWSER_PATH).' };
   if (s.state === 'none' && !passive) startProbe(recheck);
+  const saved = passive ? savedUnchecked() : undefined;
+  if (saved) return { platform: 'instagram', supported: true, state: 'logged_in', username: saved, message: `Saved sign-in as @${saved}; Instagram is asked about it when you open Instagram.`, browser: path.basename(sup.executable || 'browser') };
   const base: SessionStatus = { platform: 'instagram', supported: true, state: s.state, username: s.username, nickname: s.nickname, avatar: s.avatar, error: s.error, browser: path.basename(sup.executable || 'browser') };
   if (s.state === 'none') {
     // "Checking" only while a check runs; between tries the reason (s.error) is shown and the cookies form is usable.
@@ -437,7 +463,7 @@ export async function instagramStartLogin(mode: LoginMode, cookiesText: string |
   }
   await closeLoginBrowser();
   saveCookies(cookies, ua);
-  markLoggedIn(acc, 'pasted cookies');
+  markLoggedIn(named(acc, cookies), 'pasted cookies');
   const st = await instagramSessionStatus();
   if (warnings.length) st.notice = warnings.join('; ');
   return st;
@@ -513,7 +539,7 @@ async function startWindowLogin(): Promise<SessionStatus> {
         if (!acc.ok || !acc.loggedIn) continue;
         if (s.loginBrowser !== browser) return;
         saveCookies(cookies, windowUa);
-        markLoggedIn(acc, 'window');
+        markLoggedIn(named(acc, cookies), 'window');
         s.loginBrowser = undefined;
         await browser.close().catch(() => undefined);
         return;

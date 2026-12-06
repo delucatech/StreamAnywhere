@@ -36,7 +36,7 @@ import { avatarRefreshing, channelAvatar, loadAvatarStore, saveAvatarStore, yout
 import { youtubePlayerStatus } from './youtubePlayer';
 import { youtubeSearchStatus } from './youtubeSearch';
 import { exploreInstagram, followInstagram, forYouInstagram, instagramCategory, instagramFollowStates, instagramStats, InstagramError, isInstagramUrl, parkInstagramBrowser, pauseInstagramPages, profileInstagram, resolveInstagram, searchInstagram, setInstagramLogger, shutdownInstagram } from './instagram';
-import { instagramCancelLogin, instagramLogout, instagramMaySignIn, instagramSessionLog, ensureInstagramSession, instagramSessionLost, instagramSessionStatus, instagramSignedIn, instagramWantsProbe, instagramStartLogin, InstagramSessionError, setInstagramSessionLogger, shutdownInstagramSession } from './instagramSession';
+import { instagramCancelLogin, instagramLogout, instagramMaySignIn, instagramSessionLog, ensureInstagramSession, instagramSessionLost, instagramSessionStatus, instagramSignedIn, instagramStartLogin, InstagramSessionError, setInstagramSessionLogger, shutdownInstagramSession } from './instagramSession';
 import { setYouTubeSessionLogger, shutdownYouTubeSession, youtubeCancelLogin, youtubeCookieFile, youtubeLogout, youtubeSessionLog, youtubeSessionLost, youtubeSessionStatus, youtubeSignInKind, youtubeStartLogin, YouTubeSessionError } from './youtubeSession';
 import { TvAuthError } from './youtubeTv';
 import { exploreFacebook, facebookCategory, facebookStats, FacebookError, forYouFacebook, isFacebookUrl, profileFacebook, resolveFacebook, searchFacebook, setFacebookLogger } from './facebook';
@@ -356,7 +356,7 @@ export async function buildServer() {
   const noRoomForTopUp = (job: TopUpJob): string | undefined => {
     const p = serverPressure();
     if (p.pressure) return `the server is under pressure: ${p.reason || 'little memory left'}`;
-    const busy = serverBusy().filter((b) => !(job.uses === 'instagram' && b === 'the Instagram browser is open'));
+    const busy = serverBusy();
     if (busy.length) return busy[0];
     const stocks: [string, Record<string, ReservoirStats>][] = [
       ['YouTube', { ...youtubeStock(), ...(youtubeForYou ? { foryou: youtubeForYou.stats } : {}) }],
@@ -612,7 +612,10 @@ export async function buildServer() {
         const cat = instagramCategory(b.category);
         const reservoir = source === 'foryou' ? instagramForYouReservoir(log) : instagramReservoir(cat.id, log);
         const what = source === 'foryou' ? 'instagram foryou' : `instagram explore ${cat.label}`;
-        if (warm || prefetch) return instagramMaySignIn() ? homeScreen(reservoir, what, ensureInstagramSession, 'instagram')! : served(undefined, what);
+        // The home screen never starts Instagram work (no sign-in check, no top-up: that is a browser
+        // acting as the viewer's account while nobody has opened Instagram). A device without a saved
+        // feed gets what the server holds already; everything else waits for the app to be opened.
+        if (warm || prefetch) return served(prefetch && instagramMaySignIn() ? reservoir.takeCheap(count) : undefined, what);
         // A viewer with nothing on screen does not wait for the sign-in check (a browser start on the
         // server): earlier videos go out now, and the check plus a fill run meanwhile.
         const quickBatch = quick && instagramMaySignIn() ? reservoir.takeStale(count) : undefined;
@@ -955,16 +958,14 @@ export async function buildServer() {
 
   app.get<{ Querystring: { platform?: string; recheck?: string; badge?: string } }>('/api/session', async (req): Promise<SessionStatus> => {
     const platform = platformOf(req.query.platform);
-    // badge=1 is the home screen's sign-in badge. For Instagram the check of saved cookies starts the
-    // headless browser (after a restart: load 4 and timers 5 s late on the VM, the home screen's
-    // health check timing out, 2026-11-19): a badge does not start it - it is queued with the
-    // home-screen top-ups and runs when the server has room. The feed and the Profile panel check at once.
-    if (platform === 'instagram' && req.query.badge === '1') {
-      if (instagramWantsProbe()) {
-        homeTopUps.add({ key: 'instagram sign-in check', what: 'instagram sign-in check', uses: 'instagram', log: (m) => req.log.info({ what: 'instagram-session' }, m), start: async () => (await ensureInstagramSession(), true), running: () => false });
-      }
-      return instagramSessionStatus(false, true);
-    }
+    // badge=1 is the home screen's sign-in badge. For Instagram it says what the server knows and
+    // nothing more: the home screen never makes the server contact Instagram. (Until 2026-12-06 the
+    // badge queued the check of saved cookies after every restart: a headless browser signing in to
+    // the account from the server's address - the account API and at times the account settings
+    // page - without anybody having opened Instagram. Six such checks in twelve days against one
+    // real visit of the app, and Instagram ended the session and asked for a new password.)
+    // The check runs when Instagram is opened: its feed and its Profile panel ask without `badge`.
+    if (platform === 'instagram' && req.query.badge === '1') return instagramSessionStatus(false, true);
     // recheck=1 is the panel's "Check again": a deliberate check of saved Instagram cookies goes past the probe pacing.
     return platform === 'youtube' ? youtubeSessionStatus() : platform === 'instagram' ? instagramSessionStatus(req.query.recheck === '1') : platform === 'facebook' ? facebookSessionStatus(req.query.recheck === '1') : sessionProbe();
   });

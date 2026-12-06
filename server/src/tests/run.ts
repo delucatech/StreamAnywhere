@@ -562,6 +562,13 @@ async function offline(): Promise<void> {
   check('account answer: signed in', acct.ok && acct.loggedIn && acct.username === 'mario' && acct.name === 'Mario D', acct);
   const form = accountFromAnswer(200, JSON.stringify({ form_data: { username: 'mario', first_name: 'Mario D', email: 'x' }, status: 'ok' }));
   check('account answer: settings form data names the account', form.ok && form.loggedIn && form.username === 'mario' && form.name === 'Mario D', form);
+  // 2026-12-04, from the VM: the form's data came without the username; read as "no verdict" it sent the check on to the settings page
+  const formNoName = accountFromAnswer(200, JSON.stringify({ form_data: { first_name: 'Mario D', gender: 3, bio_links_for_web_edit_only: [], chaining_enabled: true }, status: 'ok' }));
+  check('account answer: form data without a username is a sign-in, left unnamed', formNoName.ok && formNoName.loggedIn && formNoName.username === undefined && formNoName.name === 'Mario D', formNoName);
+  const formCut = accountFromAnswer(200, '{"form_data":{"first_name":"Mario D","username":"mario","biography":"cut off he');
+  check('account answer: form data cut off mid-JSON is a sign-in, named when the name is there', formCut.ok && formCut.loggedIn && formCut.username === 'mario', formCut);
+  const notForm = accountFromAnswer(200, JSON.stringify({ status: 'ok', form_data: null }));
+  check('account answer: a 200 without form data is still no verdict', !notForm.ok && !accountFromAnswer(200, '{"status":"ok"}').ok, notForm);
   const shell = accountFromAnswer(200, '<!DOCTYPE html><html class="_9dls"><head><style>:root{--fds-black:#000}</style></head><body>Instagram</body></html>');
   check('account answer: the web app page is no verdict', !shell.ok && !shell.limited, shell);
   const gone = accountFromAnswer(401, JSON.stringify({ message: 'login_required', require_login: true, status: 'fail' }));
