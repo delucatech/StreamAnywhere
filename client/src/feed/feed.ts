@@ -160,6 +160,10 @@ const el = {
   sessionInputType: $<HTMLButtonElement>('sessionInputType'),
   sessionInputEnter: $<HTMLButtonElement>('sessionInputEnter'),
   sessionInputBack: $<HTMLButtonElement>('sessionInputBack'),
+  sessionInputLabel: $('sessionInputLabel'),
+  sessionInputClear: $<HTMLButtonElement>('sessionInputClear'),
+  sessionInputUp: $<HTMLButtonElement>('sessionInputUp'),
+  sessionInputDown: $<HTMLButtonElement>('sessionInputDown'),
   sessionRefresh: $<HTMLButtonElement>('sessionRefresh'),
   sessionCancel: $<HTMLButtonElement>('sessionCancel'),
   sessionRestart: $<HTMLButtonElement>('sessionRestart'),
@@ -689,9 +693,12 @@ el.sessionRefresh.addEventListener('click', () =>
     { label: 'Checking' },
   ),
 );
-/** The panel's main sign-in: TikTok's QR code, or (YouTube) a code approved at Google. */
-const MAIN_LOGIN: LoginMode = P.codeSignIn ? 'code' : 'qr';
+/** The panel's main sign-in: TikTok's QR code, (YouTube) a code approved at Google, or (Instagram) the site's own sign-in page shown here. */
+const MAIN_LOGIN: LoginMode = P.codeSignIn ? 'code' : P.pageSignIn ? 'page' : 'qr';
 if (P.codeSignIn) el.sessionLogin.textContent = 'Sign in with a code';
+if (P.pageSignIn) el.sessionLogin.textContent = 'Sign in here';
+/** A sign-in on the site's own page is under way: the picture is that page, taps and typing go to it. */
+const pageLogin = (): boolean => state.session?.state === 'login_pending' && state.session.loginMode === 'page';
 el.sessionLogin.addEventListener('click', () => pressed(el.sessionLogin, () => startLogin(MAIN_LOGIN), { label: 'Starting' }));
 /** Code sign-in platforms keep the cookie form folded away until asked for. */
 let cookiesOpen = false;
@@ -783,9 +790,15 @@ el.sessionInputText.addEventListener('keydown', (e) => {
     e.preventDefault();
     const text = el.sessionInputText.value;
     el.sessionInputText.value = '';
-    void (text ? sendLiveInput({ type: 'type', text }).then(() => sendLiveInput({ type: 'key', key: 'Enter' })) : sendLiveInput({ type: 'key', key: 'Enter' }));
+    // A sign-in page: the keyboard's Enter sends the text to the field and no more (the next field is still
+    // empty); with an empty box it presses Enter on the page.
+    if (pageLogin() && text) void sendLiveInput({ type: 'type', text });
+    else void (text ? sendLiveInput({ type: 'type', text }).then(() => sendLiveInput({ type: 'key', key: 'Enter' })) : sendLiveInput({ type: 'key', key: 'Enter' }));
   }
 });
+el.sessionInputClear.addEventListener('click', () => pressed(el.sessionInputClear, () => sendLiveInput({ type: 'clear' }), { label: 'Clearing' }));
+el.sessionInputUp.addEventListener('click', () => void sendLiveInput({ type: 'scroll', dy: -300 }));
+el.sessionInputDown.addEventListener('click', () => void sendLiveInput({ type: 'scroll', dy: 300 }));
 el.sessionInputEnter.addEventListener('click', () => pressed(el.sessionInputEnter, () => sendLiveInput({ type: 'key', key: 'Enter' }), { label: 'Pressing' }));
 /** A code was sent from this page and the server has not answered with a newer result yet */
 let codePending = false;
@@ -875,8 +888,10 @@ function livePoint(e: PointerEvent): { x: number; y: number } {
 async function sendLiveInput(req: SessionInputRequest): Promise<boolean> {
   el.sessionQrImg.classList.add('busy');
   try {
-    state.session = await api.sessionInput(req);
+    state.session = await api.sessionInput(P.id === 'tiktok' ? req : { ...req, platform: P.id });
     renderSession();
+    // A tap that landed on a field of the sign-in page: the box that types into it is next.
+    if (req.type === 'click' && pageLogin() && state.session.pageFocus) el.sessionInputText.focus({ preventScroll: true });
     return true;
   } catch (e) {
     toast(`Could not reach the sign-in page: ${errMsg(e)}`, true);
@@ -1492,6 +1507,11 @@ function renderSession(): void {
   } else if (s.state === 'login_pending' && s.loginMode === 'code') {
     lines.push('<b>Approve the sign-in on your phone or computer.</b>');
     lines.push(`Scan the QR code with your phone's camera and check that Google shows the same code, or open ${esc(codeSite(s))} on any device and type the code. Then choose your ${esc(P.name)} account and press Allow. This page updates by itself.`);
+  } else if (s.state === 'login_pending' && s.loginMode === 'page') {
+    lines.push(`<b>Sign in on ${esc(P.name)}'s own page.</b>`);
+    lines.push(
+      `The picture is ${esc(P.name)}'s sign-in page, open in a browser on the server. Tap a field in the picture, type its text in the box, then tap the next field and at last the page's own button. If ${esc(P.name)} asks for a security code or whether it was you, answer it the same way. What you type goes to that page only; the server does not keep or log it.`,
+    );
   } else if (s.state === 'login_pending' && s.loginMode === 'qr') {
     lines.push('<b>Scan to sign in.</b>');
     lines.push('In the TikTok app: Profile → ☰ menu → My QR code → scan icon (or point the in-app camera at this code), then confirm. The code refreshes by itself; this page updates automatically.');
@@ -1504,7 +1524,8 @@ function renderSession(): void {
     lines.push(esc(s.message || ''));
   } else if (cookieSignIn) {
     lines.push('<b>Not signed in.</b>');
-    lines.push(`${esc(P.signInHint)} StreamAnywhere never sees your password.`);
+    // (a sign-in on the site's own page passes the password on to that page: the hint says so itself)
+    lines.push(P.pageSignIn ? esc(P.signInHint) : `${esc(P.signInHint)} StreamAnywhere never sees your password.`);
     if (s.error) lines.push(`<span style="color:var(--err)">${esc(s.error)}</span>`);
   } else {
     lines.push('<b>Not signed in.</b>');
@@ -1513,8 +1534,10 @@ function renderSession(): void {
   }
   el.sessionText.innerHTML = lines.filter(Boolean).join('\n');
   const codeLogin = s.state === 'login_pending' && s.loginMode === 'code';
-  const showQr = s.state === 'login_pending' && (s.loginMode === 'qr' || codeLogin);
+  const onPage = s.state === 'login_pending' && s.loginMode === 'page';
+  const showQr = s.state === 'login_pending' && (s.loginMode === 'qr' || codeLogin || onPage);
   el.sessionQr.classList.toggle('hidden', !showQr);
+  el.sessionQr.classList.toggle('page-login', onPage);
   el.sessionUserCode.classList.toggle('hidden', !codeLogin);
   if (codeLogin) {
     el.sessionUserCode.innerHTML = `<b>${esc(s.code || '')}</b><span>${esc(codeSite(s))}</span>`;
@@ -1523,7 +1546,7 @@ function renderSession(): void {
   if (showQr) {
     el.sessionNotice.textContent = s.notice || '';
     el.sessionNotice.classList.toggle('hidden', !s.notice);
-    const live = s.qrState === 'verify' && Boolean(s.pageShot);
+    const live = (s.qrState === 'verify' || onPage) && Boolean(s.pageShot);
     const img = codeLogin ? (codeQr?.link === codeLink(s) ? codeQr.img : '') : (live ? s.pageShot : s.qr || s.pageShot) || '';
     if (img && el.sessionQrImg.src !== img) el.sessionQrImg.src = img;
     el.sessionQrImg.classList.toggle('page-shot', live || (!s.qr && Boolean(s.pageShot)));
@@ -1533,8 +1556,10 @@ function renderSession(): void {
     el.sessionQrImg.classList.toggle('live', live && !codeStep);
     el.sessionManualToggle.classList.toggle('hidden', !live || codeStep);
     el.sessionManualToggle.textContent = manualOpen ? 'Hide manual controls' : 'Having trouble? Show manual controls';
-    el.sessionInput.classList.toggle('hidden', !(live && manualOpen && !codeStep));
+    el.sessionInput.classList.toggle('hidden', !(onPage ? live : live && manualOpen && !codeStep));
     if (!live || codeStep) manualOpen = false;
+    if (onPage) el.sessionManualToggle.classList.add('hidden');
+    renderLiveInput(s, onPage);
     const codeWasHidden = el.sessionCode.classList.contains('hidden');
     el.sessionCode.classList.toggle('hidden', !codeStep);
     if (codeStep) renderCodeStep(s);
@@ -1551,9 +1576,9 @@ function renderSession(): void {
   const locked = showQr && s.qrState === 'verify' && s.verifyStep === 'code';
   const codeFirst = Boolean(P.codeSignIn);
   // The cookie form is the main way (Instagram, Facebook), or folded behind a button (YouTube's code, TikTok's QR code).
-  const cookiesFolded = codeFirst || Boolean(P.cookieAlso);
+  const cookiesFolded = codeFirst || Boolean(P.cookieAlso) || Boolean(P.pageSignIn);
   const cookiesOffered = cookieSignIn || Boolean(P.cookieAlso);
-  el.sessionLogin.classList.toggle('hidden', !idle || (cookieSignIn && !codeFirst) || Boolean(s.probing && codeFirst));
+  el.sessionLogin.classList.toggle('hidden', !idle || (cookieSignIn && !codeFirst && !P.pageSignIn) || Boolean(s.probing && (codeFirst || P.pageSignIn)));
   el.sessionLoginWindow.classList.toggle('hidden', !idle);
   el.sessionCookiesToggle.classList.toggle('hidden', !(idle && cookiesFolded && !s.probing));
   el.sessionCookiesToggle.textContent = cookiesOpen ? 'Hide the cookie sign-in' : 'Use browser cookies instead';
@@ -1584,6 +1609,29 @@ function renderSession(): void {
   syncFollow(activeEntry());
 }
 const SIGNIN_KEY = P.id === 'tiktok' ? 'streamanywhere.feed.signin' : `streamanywhere.feed.${P.id}.signin`;
+/**
+ * The typing box under (TikTok's verification) or above (a sign-in page) the server's page: on a
+ * sign-in page it names the field that has the focus there and hides what is typed for a password.
+ */
+function renderLiveInput(s: SessionStatus, onPage: boolean): void {
+  for (const b of [el.sessionInputClear, el.sessionInputUp, el.sessionInputDown]) b.classList.toggle('hidden', !onPage);
+  // (short names on a sign-in page: five buttons share the row)
+  if (!el.sessionInputBack.classList.contains('busy')) el.sessionInputBack.textContent = onPage ? 'Delete' : 'Delete last character';
+  const f = onPage ? s.pageFocus : undefined;
+  const type = f?.kind === 'password' ? 'password' : 'text';
+  if (el.sessionInputText.type !== type) {
+    el.sessionInputText.value = ''; // never shows in clear what was typed as a password
+    el.sessionInputText.type = type;
+  }
+  el.sessionInputText.inputMode = f?.kind === 'number' ? 'numeric' : 'text';
+  if (!onPage) {
+    el.sessionInputLabel.textContent = "Manual controls – act on TikTok's page shown above";
+    el.sessionInputText.placeholder = 'Text to type into the page';
+    return;
+  }
+  el.sessionInputLabel.textContent = f ? `Typing into: ${f.label || 'the selected field'}${f.filled ? ' (has text)' : ''}` : 'Tap a field in the picture, then type its text here';
+  el.sessionInputText.placeholder = f ? f.label || 'Text for the selected field' : 'Tap a field in the picture first';
+}
 /** The code step: TikTok's answer to the last code, and how long the server keeps waiting. */
 function renderCodeStep(s: SessionStatus): void {
   const r = s.verifyResult;
@@ -1629,6 +1677,10 @@ async function drawCodeQr(s: SessionStatus): Promise<void> {
 let qrExpiresAt = 0;
 function renderQrHint(s: SessionStatus): void {
   const left = qrExpiresAt ? Math.max(0, Math.round((qrExpiresAt - Date.now()) / 1000)) : 0;
+  if (s.loginMode === 'page') {
+    el.sessionQrHint.textContent = s.pageShot ? `${P.name}'s sign-in page on the server, live – tap it like a screen` : `Opening ${P.name}'s sign-in page on the server… (up to a minute)`;
+    return;
+  }
   if (s.loginMode === 'code') {
     el.sessionQrHint.textContent = left > 0 ? `Waiting for your approval – the code is good for ${left >= 120 ? `${Math.round(left / 60)} more minutes` : `${left} s`}` : 'The code ran out – "Start over" gives a new one';
     return;
@@ -1758,7 +1810,13 @@ async function startLogin(mode: LoginMode, cookies?: string): Promise<void> {
   if (mode === 'cookies') showCookiesResult('wait', `Checking the cookies with ${P.name}…`);
   else
     el.sessionText.innerHTML =
-      mode === 'qr' ? '<b>Starting TikTok on the server…</b>\nThis can take up to a minute the first time (the browser has to start).' : mode === 'code' ? '<b>Asking Google for a sign-in code…</b>' : '<b>Opening the sign-in window on the server…</b>';
+      mode === 'qr'
+        ? '<b>Starting TikTok on the server…</b>\nThis can take up to a minute the first time (the browser has to start).'
+        : mode === 'code'
+          ? '<b>Asking Google for a sign-in code…</b>'
+          : mode === 'page'
+            ? `<b>Opening ${esc(P.name)}'s sign-in page on the server…</b>\nThis can take up to a minute (the browser has to start).`
+            : '<b>Opening the sign-in window on the server…</b>';
   try {
     const prev = state.session?.state;
     state.session = await api.sessionLogin(mode, P.id, cookies);

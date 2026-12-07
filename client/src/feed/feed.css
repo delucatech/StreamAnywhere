@@ -1209,6 +1209,23 @@ button {
   color: var(--muted);
   font-size: 14px;
 }
+/* A sign-in on the site's own page (Instagram): the typing box sits above the picture, so the box and the
+   top of the page stay in view over an on-screen keyboard (phones, the car) */
+.session-qr.page-login .session-manual {
+  order: -1;
+  border-top: 0;
+  padding-top: 0;
+}
+/* One line whatever it says: a label that wraps would move the picture under the finger about to tap it */
+.session-qr.page-login .session-manual .session-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-qr.page-login .session-manual .btn {
+  padding-left: 10px;
+  padding-right: 10px;
+}
 /* Live view of the server's sign-in page while TikTok asks for a verification there: clickable */
 .session-qr img.live {
   cursor: crosshair;

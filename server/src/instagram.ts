@@ -377,7 +377,7 @@ function throwIfSentAway(url: string, what: string): void {
     throw new InstagramError(`Instagram is limiting this server's address right now (${what} was sent to the login page with the rate-limit flag); next try in ${Math.round(LIMITED_PAUSE_MS / 60000)} min.`, 429, 'instagram_rate_limited');
   }
   if (away.kind === 'checkpoint') {
-    const msg = `Instagram wants a verification for this account from this server's address (${what} was sent to ${new URL(url).pathname}). Open instagram.com in your own browser, confirm it was you, then sign out here and sign in again with fresh cookies.`;
+    const msg = `Instagram wants a verification for this account from this server's address (${what} was sent to ${new URL(url).pathname}). Open instagram.com in your own browser, confirm it was you, then sign out here and sign in again.`;
     hooks?.trouble?.(msg);
     throw new InstagramError(msg, 403, 'instagram_checkpoint');
   }
@@ -402,7 +402,7 @@ const VIEWER_JS = String.raw`(() => {
   }
   return '';
 })()`;
-async function viewerName(p: Page): Promise<string> {
+export async function viewerName(p: Page): Promise<string> {
   try {
     const v = (await p.evaluate(VIEWER_JS)) as unknown;
     return typeof v === 'string' && /^[\w.]{1,40}$/.test(v) ? v : '';
@@ -433,7 +433,7 @@ export function uaMetadata(ua: string): { brands: { brand: string; version: stri
 }
 
 /** Makes the page present `ua` (with matching client hints for a Chromium-family string). */
-async function applyUserAgent(p: Page, ua: string): Promise<void> {
+export async function applyUserAgent(p: Page, ua: string): Promise<void> {
   const meta = uaMetadata(ua);
   if (meta) await p.setUserAgent(ua, meta);
   else await p.setUserAgent(ua);
@@ -441,7 +441,7 @@ async function applyUserAgent(p: Page, ua: string): Promise<void> {
 
 /** Instagram does not serve guests at all (its pages and APIs ask for a login): everything here needs the saved sign-in. */
 function requireSignedIn(): void {
-  if (!signedIn()) throw new InstagramError('Instagram needs a sign-in: open Profile and sign in with the cookies of a signed-in browser.', 401, 'instagram_not_signed_in');
+  if (!signedIn()) throw new InstagramError('Instagram needs a sign-in: open Profile and sign in.', 401, 'instagram_not_signed_in');
 }
 
 // ---------------------------------------------------------------- the browser
@@ -613,6 +613,22 @@ export async function resetInstagramBrowser(deleteProfile = false): Promise<void
       fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
       followsBelongTo(undefined); // signed out: who that account follows is nobody's business any more
     }
+  } finally {
+    releaseJob();
+  }
+}
+
+/**
+ * A sign-in made on Instagram's own page (instagramSession.ts, mode 'page') takes over: the browser
+ * starts afresh with the new cookies - nothing of an earlier account is left in its profile - and
+ * what is remembered about follows belongs to that account (`owner`, its id).
+ */
+export async function adoptInstagramSignIn(owner: string | undefined): Promise<void> {
+  await acquire(PRI_ACCOUNT);
+  try {
+    await closeBrowser('new sign-in');
+    fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+    if (owner) followsBelongTo(owner);
   } finally {
     releaseJob();
   }

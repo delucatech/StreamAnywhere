@@ -37,6 +37,10 @@ export interface PlatformDef {
   /** The platform also signs in with a code approved on a phone or computer (YouTube: Google's sign-in for TVs);
    *  it is then the panel's main button and the cookie form moves behind "Use browser cookies instead" */
   codeSignIn?: boolean;
+  /** The platform signs in on its own sign-in page, open in the server's browser and shown live in the app
+   *  (Instagram, which has no QR code or approval code); it is then the panel's main button and the cookie
+   *  form moves behind "Use browser cookies instead" */
+  pageSignIn?: boolean;
   /** A QR platform that also takes the cookies of a signed-in browser, behind "Use browser cookies instead" (TikTok: for an account that cannot scan) */
   cookieAlso?: boolean;
   /** The server keeps several sign-ins for this platform and switches between them (TikTok) */
@@ -112,7 +116,9 @@ export const PLATFORMS: PlatformDef[] = [
     social: false,
     follow: true,
     signIn: 'cookies',
-    signInHint: 'Instagram does not show anything to visitors who are signed out, so it needs a sign-in: use the cookies of a browser that is signed in to Instagram (paste a cookies.txt export below, or choose the file). The server checks them with Instagram and keeps only the instagram.com ones.',
+    pageSignIn: true,
+    signInHint:
+      'Instagram shows nothing to visitors who are signed out, so it needs a sign-in. "Sign in here" opens Instagram\'s own sign-in page in a browser on the server and shows it on this screen: you type your username and password into that page (Instagram has no QR code to scan). What you type is passed on to that page and is not kept or logged. The cookies of a browser that is already signed in work too.',
     loginRequired: true,
     cookieSite: 'instagram.com',
     signInWindowOwner: 'Instagram',

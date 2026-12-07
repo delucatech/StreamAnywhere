@@ -36,7 +36,7 @@ import { avatarRefreshing, channelAvatar, loadAvatarStore, saveAvatarStore, yout
 import { youtubePlayerStatus } from './youtubePlayer';
 import { youtubeSearchStatus } from './youtubeSearch';
 import { exploreInstagram, followInstagram, forYouInstagram, instagramCategory, instagramFollowStates, instagramStats, InstagramError, isInstagramUrl, parkInstagramBrowser, pauseInstagramPages, profileInstagram, resolveInstagram, searchInstagram, setInstagramLogger, shutdownInstagram } from './instagram';
-import { instagramCancelLogin, instagramLogout, instagramMaySignIn, instagramSessionLog, ensureInstagramSession, instagramSessionLost, instagramSessionStatus, instagramSignedIn, instagramStartLogin, InstagramSessionError, setInstagramSessionLogger, shutdownInstagramSession } from './instagramSession';
+import { instagramCancelLogin, instagramLoginInput, instagramLogout, instagramMaySignIn, instagramSessionLog, ensureInstagramSession, instagramSessionLost, instagramSessionStatus, instagramSignedIn, instagramStartLogin, InstagramSessionError, setInstagramSessionLogger, shutdownInstagramSession } from './instagramSession';
 import { setYouTubeSessionLogger, shutdownYouTubeSession, youtubeCancelLogin, youtubeCookieFile, youtubeLogout, youtubeSessionLog, youtubeSessionLost, youtubeSessionStatus, youtubeSignInKind, youtubeStartLogin, YouTubeSessionError } from './youtubeSession';
 import { TvAuthError } from './youtubeTv';
 import { exploreFacebook, facebookCategory, facebookStats, FacebookError, forYouFacebook, isFacebookUrl, profileFacebook, resolveFacebook, searchFacebook, setFacebookLogger } from './facebook';
@@ -625,7 +625,7 @@ export async function buildServer() {
         }
         say('checking the Instagram sign-in on the server (this can start its browser: up to a minute on the small server)');
         await ensureInstagramSession();
-        if (!instagramSignedIn()) throw new FeedError('Instagram needs a sign-in: open Profile and sign in with the cookies of a signed-in browser.', 'instagram_not_signed_in', 401);
+        if (!instagramSignedIn()) throw new FeedError('Instagram needs a sign-in: open Profile and sign in.', 'instagram_not_signed_in', 401);
         return served(await reservoir.take(count, quick), what, (items) => reservoir.putBack(items));
       }
       if (platform === 'facebook') {
@@ -1008,7 +1008,8 @@ export async function buildServer() {
     try {
       if (platform === 'instagram') {
         instagramForYou = undefined;
-        const mode = req.body?.mode === 'window' ? 'window' : 'cookies';
+        // 'page' = Instagram's own sign-in page, open in the server's browser and shown in the app (no cookie export).
+        const mode = req.body?.mode === 'window' ? 'window' : req.body?.mode === 'page' ? 'page' : 'cookies';
         // The pasting browser is normally the one the cookies came from: its identity goes with them.
         return await instagramStartLogin(mode, typeof req.body?.cookies === 'string' ? req.body.cookies : undefined, (m) => req.log.info({ what: 'instagram-session' }, m), req.headers['user-agent']);
       }
@@ -1052,12 +1053,14 @@ export async function buildServer() {
     const platform = platformOf(req.body?.platform);
     return platform === 'youtube' ? youtubeCancelLogin() : platform === 'instagram' ? instagramCancelLogin() : platform === 'facebook' ? facebookCancelLogin() : cancelLogin();
   });
-  // Clicks / typing for TikTok's verification modal on the headless sign-in page (see SessionInputRequest).
+  // Clicks / typing for TikTok's verification modal on the headless sign-in page, and for Instagram's own
+  // sign-in page shown in the app (see SessionInputRequest). The body is never logged: it may be a password.
   app.post<{ Body: SessionInputRequest }>('/api/session/input', async (req, reply) => {
+    const instagram = platformOf(req.body?.platform) === 'instagram';
     try {
-      return await sessionInput(req.body || { type: 'shot' });
+      return instagram ? await instagramLoginInput(req.body) : await sessionInput(req.body || { type: 'shot' });
     } catch (e) {
-      return reply.code(409).send({ ...sessionStatus(), error: (e as Error).message });
+      return reply.code(409).send({ ...(instagram ? await instagramSessionStatus(false, true) : sessionStatus()), error: (e as Error).message });
     }
   });
 

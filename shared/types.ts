@@ -714,7 +714,9 @@ export type SessionState = 'unsupported' | 'none' | 'login_pending' | 'logged_in
  *  'cookies' = YouTube / Instagram / Facebook: the cookies of a browser that is signed in, pasted or uploaded (works everywhere);
  *  'code' = YouTube: Google's sign-in for TVs - the server shows a code (and the page a QR code of it) that the
  *  viewer approves on a phone or computer with the Google account (works everywhere, nothing to export). */
-export type LoginMode = 'qr' | 'window' | 'cookies' | 'code';
+/** 'page' (Instagram): the site's own sign-in page, open in the server's browser and shown live in the app,
+ *  which passes taps and typing on to it (SessionStatus.pageShot, POST /api/session/input). */
+export type LoginMode = 'qr' | 'window' | 'cookies' | 'code' | 'page';
 
 export interface SessionLoginRequest {
   /** Which platform to sign in to (default tiktok) */
@@ -729,13 +731,22 @@ export interface SessionActionRequest {
   platform?: Platform;
 }
 
-/** Input forwarded to the server's sign-in page while TikTok asks for an extra verification there.
+/** Input forwarded to the server's sign-in page: while TikTok asks for an extra verification there, or
+ *  (platform 'instagram') while Instagram's own sign-in page is shown in the app (LoginMode 'page').
  *  Coordinates are pixels of the `pageShot` image (see SessionStatus.pageShotSize). */
-export type SessionInputRequest =
+export type SessionInputRequest = SessionInputAction & {
+  /** Whose sign-in page (default tiktok) */
+  platform?: Platform;
+};
+export type SessionInputAction =
   | { type: 'click'; x: number; y: number }
   | { type: 'drag'; x: number; y: number; x2: number; y2: number }
   | { type: 'type'; text: string }
   | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' | 'Escape' }
+  /** Instagram's page: empties the field that has the focus */
+  | { type: 'clear' }
+  /** Instagram's page: scrolls it by `dy` pixels (down when positive) */
+  | { type: 'scroll'; dy: number }
   /** Enter a verification code: the server puts it into TikTok's code field and submits */
   | { type: 'code'; code: string }
   /** Ask TikTok to e-mail the verification code again (the server presses "Resend"; once a minute) */
@@ -823,10 +834,14 @@ export interface SessionStatus {
   qrState?: 'new' | 'scanned' | 'expired' | 'verify';
   /** ms epoch when TikTok retires the current QR (the server fetches a new one just before) */
   qrExpiresAt?: number;
-  /** While a QR login shows no QR (or a verification is pending): a screenshot (data: URL, JPEG) of the server's page */
+  /** While a QR login shows no QR (or a verification is pending), and all through a 'page' sign-in:
+   *  a screenshot (data: URL, JPEG) of the server's page */
   pageShot?: string;
   /** Pixel size of `pageShot` (= the page viewport), for mapping clicks */
   pageShotSize?: { w: number; h: number };
+  /** LoginMode 'page': the field of the sign-in page that has the focus (typing goes there), with the
+   *  name the page gives it ("Password"); absent while no field has it */
+  pageFocus?: { kind: 'text' | 'password' | 'number'; label?: string; filled?: boolean };
   /** While qrState is 'verify': where TikTok's verification dialog stands.
    *  'choose' = it lists methods (the server picks Email by itself), 'sending' = method chosen, waiting for
    *  the code field, 'code' = a code field is shown: send it with {type:'code'}. */

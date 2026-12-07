@@ -2,10 +2,18 @@
  * Instagram sign-in: the cookies of a browser that is signed in to instagram.com, kept in a file and
  * loaded into the server's headless browser (instagram.ts) whenever it starts.
  *
- * Same shape as the YouTube sign-in (youtubeSession.ts) and for the same reasons: Instagram has no
- * QR/TV-code login and shows a challenge to a scripted password login, while a cookie export from
- * the person's own browser needs nothing on the server but the file. Two ways in
+ * Same shape as the YouTube sign-in (youtubeSession.ts): Instagram has no QR/TV-code login on the web
+ * (checked again 2026-12-06: its web sign-in is the username and password form, nothing a phone can
+ * scan or approve), so the sign-in is a browser's cookies in a file. Three ways to get them
  * (POST /api/session/login {platform:'instagram'}):
+ *  - mode 'page': Instagram's own sign-in page in a headless browser on the server, shown live in the
+ *    app (a picture of the page, refreshed with every status request). The app passes taps and typed
+ *    text on to the page (POST /api/session/input {platform:'instagram'}), so the person signs in
+ *    there themself - username, password, and whatever Instagram asks next (a security code, "was
+ *    this you"). Nothing is scripted: the server never fills a field or presses a button by itself,
+ *    and what is typed is passed to the page and neither kept nor logged. Once instagram.com holds a
+ *    `sessionid` the page's cookies go to the file and that browser closes. Needs no computer and no
+ *    cookie export, and the session is made by the browser identity and address that will use it.
  *  - mode 'cookies': the text of a cookies.txt (Netscape format; a cookie extension's JSON export and
  *    a raw `Cookie:` header are accepted too). Only instagram.com cookies are kept and `sessionid` must
  *    be among them. They are loaded into the headless browser and checked with Instagram at once
@@ -35,12 +43,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { LoginMode, SessionStatus } from '../../shared/types';
-import { checkInstagramAccount, instagramLog, resetInstagramBrowser, setSessionHooks, type InstagramAccount } from './instagram';
-import { findBrowserExecutable, sessionSupported } from './session';
+import type { LoginMode, SessionInputRequest, SessionStatus } from '../../shared/types';
+import { adoptInstagramSignIn, applyUserAgent, checkInstagramAccount, instagramLog, resetInstagramBrowser, sentAway, setSessionHooks, viewerName, type InstagramAccount } from './instagram';
+import { findBrowserExecutable, launchHeadless, parkHeadlessBrowser, sessionSupported } from './session';
 import { fromHeader, fromJson, fromNetscape, toNetscape, type ParsedCookie } from './youtubeSession';
 
 type Browser = import('puppeteer-core').Browser;
+type Page = import('puppeteer-core').Page;
 
 const COOKIE_FILE = process.env.INSTAGRAM_COOKIES_FILE || path.join(os.homedir(), '.streamanywhere', 'instagram-cookies.txt');
 /** The identity of the browser the cookies came from (JSON {userAgent}), next to the cookies file. */
@@ -48,6 +57,9 @@ const META_FILE = COOKIE_FILE.replace(/\.txt$/i, '') + '.meta.json';
 /** The sign-in window's own profile (the headless browser has another one: two Chromes cannot share a profile). */
 const LOGIN_PROFILE_DIR = process.env.INSTAGRAM_LOGIN_PROFILE_DIR || path.join(os.homedir(), '.streamanywhere', 'instagram-login-profile');
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+/** Mode 'page': the sign-in page's viewport = the size the app's picture stands for (taps map onto it). A narrow
+ *  window, so the form fills the picture on a phone. */
+const PAGE_VIEWPORT = { width: 480, height: 780 };
 const SIGNIN_URL = 'https://www.instagram.com/accounts/login/';
 const RECHECK_MS = 30 * 60 * 1000;
 /** A saved file Instagram would not check is tried again this often, this many times. */
@@ -123,6 +135,15 @@ interface State {
   loginMode?: LoginMode;
   loginBrowser?: Browser;
   loginStartedAt?: number;
+  /** Mode 'page': the sign-in page the app shows, its last picture and the field that has the focus */
+  loginPage?: Page;
+  pageShot?: string;
+  pageShotAt?: number;
+  pageFocus?: SessionStatus['pageFocus'];
+  /** Mode 'page': Instagram signed the account in; the cookies are being saved */
+  finishing?: boolean;
+  /** The sign-in browser is starting (a second request must not start another on the same profile) */
+  launching?: boolean;
   checkedAt?: number;
   savedAt?: number;
   /** Instagram itself confirmed the cookies (the API or a signed-in-only page); false = provisional */
@@ -335,12 +356,12 @@ export async function verifySavedInstagram(force = false, routine = false): Prom
     // identity, cookies that are no session) ends the probing; a failure to reach Instagram is retried.
     const final = Boolean(acc.checkpoint || acc.uaMismatch || !look.ok) || probeTries >= PROBE_MAX_TRIES;
     s.error = acc.checkpoint
-      ? `Instagram wants a verification for this account (${acc.error}): open instagram.com in your own browser, confirm it was you, then sign in here again with a fresh export.`
+      ? `Instagram wants a verification for this account (${acc.error}): open instagram.com in your own browser, confirm it was you, then sign in here again.`
       : acc.uaMismatch
         ? `Instagram says the saved cookies were made by another browser than the one this server presents (${acc.error}); sign in again, pasting from the browser you exported with.`
         : !look.ok
-          ? `Instagram could not check the saved cookies (${acc.error}) and they do not look like a sign-in (${look.reason}); sign in again with a fresh export.`
-          : `Instagram could not check the saved cookies (${acc.error})${final ? '; "Check again" tries once more, or sign in again with a fresh export' : `; next try in ${Math.round(PROBE_RETRY_MS / 60000)} min`}.`;
+          ? `Instagram could not check the saved cookies (${acc.error}) and they do not look like a sign-in (${look.reason}); sign in again.`
+          : `Instagram could not check the saved cookies (${acc.error})${final ? '; "Check again" tries once more, or sign in again' : `; next try in ${Math.round(PROBE_RETRY_MS / 60000)} min`}.`;
     if (final) probed = true;
     else {
       // Nobody polls between tries: the next one is scheduled here.
@@ -357,7 +378,7 @@ export async function verifySavedInstagram(force = false, routine = false): Prom
   if (acc.loggedIn) markLoggedIn(named(acc, cookies), 'saved cookies');
   else {
     log(`Instagram says the saved cookies are signed out (${acc.error || ''}); deleting them`);
-    forget('Instagram no longer accepts the saved cookies (signed out or expired). Sign in again with a fresh export.', true);
+    forget('Instagram no longer accepts the saved sign-in (signed out or expired). Sign in again.', true);
     await resetInstagramBrowser(true);
   }
   return acc;
@@ -414,7 +435,16 @@ export async function instagramSessionStatus(recheck = false, passive = false): 
     base.message = base.probing ? 'Saved Instagram cookies exist; checking them with Instagram…' : fileExists() ? s.error || 'Saved Instagram cookies exist, but Instagram could not be reached to check them ("Check again").' : 'Not signed in.';
   } else if (s.state === 'login_pending') {
     base.loginMode = s.loginMode;
-    base.message = 'Finish signing in to Instagram inside the window that opened on the server machine. The window closes by itself once Instagram reports the account.';
+    if (s.loginMode === 'page') {
+      base.message = s.finishing ? 'Instagram signed you in; saving the sign-in on the server…' : "Instagram's own sign-in page is open in the server's browser and shown here: sign in on it.";
+      if (!passive && !s.finishing) {
+        // The picture is taken when somebody looks (the panel asks every 2 s), not all the time.
+        await freshShot(1500);
+        base.pageShot = s.pageShot;
+        base.pageShotSize = { w: PAGE_VIEWPORT.width, h: PAGE_VIEWPORT.height };
+        base.pageFocus = s.pageFocus;
+      }
+    } else base.message = 'Finish signing in to Instagram inside the window that opened on the server machine. The window closes by itself once Instagram reports the account.';
   } else if (s.state === 'logged_in') {
     base.message = s.verified ? `Signed in as @${s.username}` : `Signed in as @${s.username} (not yet confirmed by Instagram)`;
     const notes: string[] = [];
@@ -432,10 +462,10 @@ export async function instagramStartLogin(mode: LoginMode, cookiesText: string |
   feedLog = rawLog;
   const sup = sessionSupported();
   if (!sup.ok) throw new InstagramSessionError(`Instagram needs a Chrome/Edge on the server (${sup.reason})`, 503);
-  if (s.state === 'login_pending' && s.loginBrowser?.isConnected()) return instagramSessionStatus();
+  if (s.state === 'login_pending' && (s.loginBrowser?.isConnected() || s.finishing || s.launching)) return instagramSessionStatus();
   if (probe) await probe.catch(() => undefined);
-  if (mode === 'window') return startWindowLogin();
-  if (mode !== 'cookies') throw new InstagramSessionError('Instagram has no QR sign-in: paste the cookies of a signed-in browser, or open the sign-in window on the server machine.', 400);
+  if (mode === 'window' || mode === 'page') return startBrowserLogin(mode === 'page');
+  if (mode !== 'cookies') throw new InstagramSessionError("Instagram has no QR sign-in: sign in on its own page shown here, or paste the cookies of a signed-in browser.", 400);
   const { cookies, warnings } = parseInstagramCookies(cookiesText || '');
   const ua = cleanUserAgent(pasteUserAgent);
   log(`cookies received: ${cookies.length} kept (${cookies.map((c) => c.name).join(', ')})${warnings.length ? ' - ' + warnings.join('; ') : ''}${ua ? '; browser identity of the paste: ' + ua.slice(0, 80) : ''}`);
@@ -472,103 +502,325 @@ export async function instagramStartLogin(mode: LoginMode, cookiesText: string |
 async function closeLoginBrowser(): Promise<void> {
   const b = s.loginBrowser;
   s.loginBrowser = undefined;
+  s.loginPage = undefined;
+  s.pageShot = undefined;
+  s.pageShotAt = undefined;
+  s.pageFocus = undefined;
   if (b) await b.close().catch(() => undefined);
 }
 
-async function startWindowLogin(): Promise<SessionStatus> {
+const isSessionCookie = (c: ParsedCookie): boolean => c.name === 'sessionid' && Boolean(c.value);
+
+/** Every instagram.com cookie the sign-in browser holds; undefined when it could not be asked. */
+async function browserCookies(p: Page): Promise<ParsedCookie[] | undefined> {
+  try {
+    const cdp = await p.createCDPSession();
+    const all = ((await cdp.send('Network.getAllCookies')) as { cookies: any[] }).cookies || [];
+    await cdp.detach().catch(() => undefined);
+    return all
+      .filter((c) => isInstagram(String(c.domain || '')))
+      .map((c) => ({ domain: String(c.domain), path: String(c.path || '/'), secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly), expires: typeof c.expires === 'number' && c.expires > 0 ? Math.floor(c.expires) : 0, name: String(c.name), value: String(c.value) }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Takes the session out of the sign-in browser's own profile (its device cookies stay): the file is the sign-in, with no second copy. */
+async function dropSessionCookies(p: Page): Promise<void> {
+  try {
+    const cdp = await p.createCDPSession();
+    for (const name of ['sessionid', 'ds_user_id', 'rur']) for (const domain of ['.instagram.com', 'www.instagram.com']) await cdp.send('Network.deleteCookies', { name, domain }).catch(() => undefined);
+    await cdp.detach().catch(() => undefined);
+  } catch {
+    /* the profile is deleted at sign-out anyway */
+  }
+}
+
+/**
+ * Instagram's sign-in page in a browser of the server: a visible window on the server machine
+ * (`remote` false), or a headless one whose page the app shows and drives (`remote`, mode 'page').
+ */
+async function startBrowserLogin(remote: boolean): Promise<SessionStatus> {
   const exe = findBrowserExecutable();
   if (!exe) throw new InstagramSessionError('No Chrome/Edge/Chromium found on the server machine (set BROWSER_PATH); paste cookies instead.', 503);
   await closeLoginBrowser();
   s.state = 'login_pending';
-  s.loginMode = 'window';
+  s.loginMode = remote ? 'page' : 'window';
   s.error = undefined;
+  s.finishing = false;
   s.loginStartedAt = Date.now();
+  s.launching = true;
   let browser: Browser;
   try {
+    if (remote) {
+      // Two Chromiums do not fit the 1 GB VM side by side: Instagram's work browser (it has nothing to do
+      // while signed out) and TikTok's idle one go first.
+      await resetInstagramBrowser().catch(() => undefined);
+      if (await parkHeadlessBrowser().catch(() => false)) log("TikTok's idle browser was closed to free memory");
+    }
     const p = await import('puppeteer-core');
     fs.mkdirSync(LOGIN_PROFILE_DIR, { recursive: true });
     for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) fs.rmSync(path.join(LOGIN_PROFILE_DIR, f), { force: true });
-    const args = ['--no-first-run', '--no-default-browser-check', '--disable-blink-features=AutomationControlled', '--mute-audio', '--window-size=1100,860'];
+    const args = ['--no-first-run', '--no-default-browser-check', '--disable-blink-features=AutomationControlled', '--mute-audio', remote ? `--window-size=${PAGE_VIEWPORT.width},${PAGE_VIEWPORT.height}` : '--window-size=1100,860'];
+    if (remote) args.push('--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-sync', '--renderer-process-limit=2');
     if (process.platform === 'linux') args.push('--disable-dev-shm-usage');
     if (process.platform === 'linux' && (process.getuid?.() === 0 || /^(1|true|yes)$/i.test(process.env.BROWSER_NO_SANDBOX || ''))) args.push('--no-sandbox');
-    browser = await p.launch({ executablePath: exe, headless: false, userDataDir: LOGIN_PROFILE_DIR, defaultViewport: null, args, ignoreDefaultArgs: ['--enable-automation'], timeout: 90_000, protocolTimeout: 45_000 });
+    const start = (executablePath: string) => p.launch({ executablePath, headless: remote ? 'new' : false, userDataDir: LOGIN_PROFILE_DIR, defaultViewport: remote ? PAGE_VIEWPORT : null, args, ignoreDefaultArgs: ['--enable-automation'], timeout: 90_000, protocolTimeout: 45_000 });
+    // (headless: at low CPU priority, so the server keeps answering while the browser starts - session.ts launchHeadless)
+    browser = remote ? await launchHeadless(exe, start, log) : await start(exe);
   } catch (e) {
     const msg = (e as Error).message.split('\n')[0];
-    log('sign-in window could not be opened: ' + msg);
+    log(`sign-in ${remote ? 'page' : 'window'} could not be opened: ${msg}`);
     s.state = 'none';
     s.loginMode = undefined;
-    s.error = `The sign-in window could not be opened on the server (${msg}).`;
+    s.error = `The sign-in ${remote ? 'page' : 'window'} could not be opened on the server (${msg}).`;
     throw new InstagramSessionError(s.error, 500);
+  } finally {
+    s.launching = false;
+  }
+  if (s.state !== 'login_pending') {
+    // cancelled while the browser was starting
+    await browser.close().catch(() => undefined);
+    return instagramSessionStatus();
   }
   s.loginBrowser = browser;
   browser.on('disconnected', () => {
     if (s.loginBrowser === browser) {
       s.loginBrowser = undefined;
+      s.loginPage = undefined;
       if (s.state === 'login_pending') {
         s.state = 'none';
         s.loginMode = undefined;
-        s.error = 'The sign-in window was closed before Instagram reported an account.';
+        s.error = remote ? "The server's sign-in page closed before Instagram reported an account." : 'The sign-in window was closed before Instagram reported an account.';
       }
     }
   });
   const page = (await browser.pages())[0] || (await browser.newPage());
   const windowUa = cleanUserAgent((await browser.userAgent().catch(() => '')).replace('HeadlessChrome', 'Chrome'));
-  if (windowUa) await page.setUserAgent(windowUa).catch(() => undefined);
-  await page.goto(SIGNIN_URL, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
-  log('sign-in window opened on ' + path.basename(exe));
+  if (remote) {
+    // The headless browser's own name and client hints say "HeadlessChrome": it presents the plain browser's, on
+    // every page it opens - the same identity the work browser presents later (kept next to the cookies).
+    const dress = async (pg: Page): Promise<void> => {
+      if (windowUa) await applyUserAgent(pg, windowUa).catch(() => undefined);
+      await pg.setViewport(PAGE_VIEWPORT).catch(() => undefined);
+    };
+    await dress(page);
+    browser.on('targetcreated', (t) => {
+      if (t.type() !== 'page') return;
+      void t
+        .page()
+        .then(async (pg) => {
+          if (!pg || s.loginBrowser !== browser) return;
+          await dress(pg);
+          s.loginPage = pg; // a page Instagram opened itself (a pop-up) is the one to show
+          pg.once('close', () => {
+            if (s.loginPage === pg) s.loginPage = page;
+          });
+        })
+        .catch(() => undefined);
+    });
+    s.loginPage = page;
+    // A sign-in kept by this profile from an earlier time is not offered again: the page starts signed out
+    // (the profile's device cookies stay, so Instagram sees a browser it knows).
+    await dropSessionCookies(page);
+  } else if (windowUa) await page.setUserAgent(windowUa).catch(() => undefined);
+  await page.goto(SIGNIN_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch((e) => log(`sign-in page: ${(e as Error).message.split('\n')[0]}`));
+  log(`sign-in ${remote ? 'page (shown in the app)' : 'window'} opened on ${path.basename(exe)}`);
   void (async () => {
     try {
+      /** Mode 'page': how many looks in a row found the session cookie */
+      let seen = 0;
       while (s.loginBrowser === browser && Date.now() - (s.loginStartedAt || 0) < LOGIN_TIMEOUT_MS) {
-        await new Promise((r) => setTimeout(r, 3000));
+        await new Promise((r) => setTimeout(r, remote ? 1500 : 3000));
         if (!browser.isConnected()) return;
-        const p = (await browser.pages())[0];
-        if (!p) continue;
-        let all: any[] = [];
-        try {
-          const cdp = await p.createCDPSession();
-          all = ((await cdp.send('Network.getAllCookies')) as { cookies: any[] }).cookies || [];
-          await cdp.detach().catch(() => undefined);
-        } catch {
+        const p = remote ? s.loginPage : (await browser.pages())[0];
+        if (!p || p.isClosed()) continue;
+        const cookies = await browserCookies(p);
+        if (!cookies?.some(isSessionCookie)) {
+          seen = 0;
           continue;
         }
-        const cookies: ParsedCookie[] = all
-          .filter((c) => isInstagram(String(c.domain || '')))
-          .map((c) => ({ domain: String(c.domain), path: String(c.path || '/'), secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly), expires: typeof c.expires === 'number' && c.expires > 0 ? Math.floor(c.expires) : 0, name: String(c.name), value: String(c.value) }));
-        if (!cookies.some((c) => c.name === 'sessionid' && c.value)) continue;
-        const acc = await checkInstagramAccount(cookies, windowUa);
-        if (!acc.ok || !acc.loggedIn) continue;
+        if (!remote) {
+          const acc = await checkInstagramAccount(cookies, windowUa);
+          if (!acc.ok || !acc.loggedIn) continue;
+          if (s.loginBrowser !== browser) return;
+          saveCookies(cookies, windowUa);
+          markLoggedIn(named(acc, cookies), 'window');
+          s.loginBrowser = undefined;
+          await browser.close().catch(() => undefined);
+          return;
+        }
+        // Instagram's own page signed the account in: no second browser asks it again (the Reels page
+        // settles everything else). A checkpoint page stays open for the person to answer; the page that
+        // follows the sign-in gets a few seconds to load, because it names the account.
+        seen++;
+        const away = sentAway(p.url());
+        if (away?.kind === 'checkpoint') continue;
+        const viewer = away ? '' : await viewerName(p);
+        if (!viewer && seen < 5) continue;
         if (s.loginBrowser !== browser) return;
-        saveCookies(cookies, windowUa);
-        markLoggedIn(named(acc, cookies), 'window');
+        s.finishing = true;
         s.loginBrowser = undefined;
-        await browser.close().catch(() => undefined);
+        s.loginPage = undefined;
+        s.pageShot = undefined;
+        s.pageFocus = undefined;
+        try {
+          const final = (await browserCookies(p)) || cookies;
+          const kept = final.some(isSessionCookie) ? final : cookies;
+          await dropSessionCookies(p);
+          await browser.close().catch(() => undefined);
+          const owner = cookiesLookSignedIn(kept).userId;
+          await adoptInstagramSignIn(owner);
+          saveCookies(kept, windowUa);
+          lastInconclusiveAt = 0;
+          probeTries = 0;
+          markLoggedIn(named({ ok: true, loggedIn: true, username: viewer || undefined }, kept), "Instagram's sign-in page");
+        } finally {
+          s.finishing = false;
+          if (s.state === 'login_pending') {
+            s.state = 'none';
+            s.loginMode = undefined;
+            s.error = 'Instagram signed you in, but the sign-in could not be saved on the server; try again.';
+          }
+        }
         return;
       }
       if (s.loginBrowser === browser && s.state === 'login_pending') {
         s.state = 'none';
         s.loginMode = undefined;
-        s.error = 'Sign-in timed out after 10 minutes.';
-        s.loginBrowser = undefined;
-        await browser.close().catch(() => undefined);
+        s.error = remote ? 'The sign-in page was closed after 10 minutes without input.' : 'Sign-in timed out after 10 minutes.';
+        log(s.error);
+        await closeLoginBrowser();
       }
     } catch (e) {
-      log('window sign-in failed: ' + (e as Error).message);
+      log(`${remote ? 'page' : 'window'} sign-in failed: ${(e as Error).message}`);
       if (s.state === 'login_pending') {
         s.state = 'none';
         s.loginMode = undefined;
         s.error = (e as Error).message;
       }
+      if (s.loginBrowser === browser) await closeLoginBrowser();
     }
   })();
   return instagramSessionStatus();
 }
 
+// ---------------------------------------------------------------- the sign-in page shown in the app (mode 'page')
+
+/** Runs in the sign-in page: the field that has the focus (what typing goes into), or null. */
+const FOCUS_JS = String.raw`(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a) return null;
+  const type = (a.getAttribute('type') || 'text').toLowerCase();
+  const field = (a.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|file|hidden|image|range|reset|color)$/.test(type)) || a.tagName === 'TEXTAREA' || a.isContentEditable;
+  if (!field) return null;
+  const label = (a.getAttribute('aria-label') || a.getAttribute('placeholder') || (a.labels && a.labels[0] && a.labels[0].textContent) || a.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const kind = type === 'password' ? 'password' : /^(tel|number)$/.test(type) || /numeric|decimal|tel/.test(a.getAttribute('inputmode') || '') ? 'number' : 'text';
+  return { kind, label, filled: Boolean(a.value) };
+})()`;
+
+let shooting: Promise<void> | undefined;
+async function shoot(): Promise<void> {
+  const page = s.loginPage;
+  if (!page || page.isClosed()) return;
+  try {
+    const shot = await page.screenshot({ type: 'jpeg', quality: 60, encoding: 'base64', captureBeyondViewport: false });
+    const focus = (await page.evaluate(FOCUS_JS).catch(() => null)) as SessionStatus['pageFocus'] | null;
+    if (s.loginPage !== page) return;
+    s.pageShot = `data:image/jpeg;base64,${shot}`;
+    s.pageShotAt = Date.now();
+    s.pageFocus = focus && (focus.kind === 'password' || focus.kind === 'number' || focus.kind === 'text') ? { kind: focus.kind, label: typeof focus.label === 'string' ? focus.label : undefined, filled: Boolean(focus.filled) } : undefined;
+  } catch {
+    /* the page is busy (a navigation) or gone: the last picture stays */
+  }
+}
+/** A picture of the sign-in page no older than `maxAgeMs`; never waits long (a page in the middle of a navigation). */
+async function freshShot(maxAgeMs: number): Promise<void> {
+  if (!s.loginPage || Date.now() - (s.pageShotAt || 0) < maxAgeMs) return;
+  if (!shooting) shooting = shoot().finally(() => (shooting = undefined));
+  await Promise.race([shooting, new Promise((r) => setTimeout(r, 5000))]);
+}
+
+let inputChain: Promise<void> = Promise.resolve();
+
+/**
+ * Passes one tap, drag, key or piece of text from the app on to the sign-in page and answers with a
+ * fresh picture. Text is typed into whatever has the focus on the page and is not kept or logged
+ * (it may be a password). One input at a time, in the order they came.
+ */
+export async function instagramLoginInput(req: SessionInputRequest): Promise<SessionStatus> {
+  const page = s.loginPage;
+  if (!page || page.isClosed() || s.state !== 'login_pending' || s.loginMode !== 'page' || s.finishing) throw new InstagramSessionError('No Instagram sign-in page is open on the server.', 409);
+  const clamp = (v: unknown, max: number): number => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const run = async (): Promise<void> => {
+    if (s.loginPage !== page || page.isClosed()) return;
+    let settle = 350;
+    switch (req.type) {
+      case 'click':
+        await page.mouse.click(clamp(req.x, PAGE_VIEWPORT.width), clamp(req.y, PAGE_VIEWPORT.height), { delay: 40 });
+        break;
+      case 'drag': {
+        // (a slider puzzle wants a drag in several moves, not one jump)
+        const x1 = clamp(req.x, PAGE_VIEWPORT.width);
+        const y1 = clamp(req.y, PAGE_VIEWPORT.height);
+        const x2 = clamp(req.x2, PAGE_VIEWPORT.width);
+        const y2 = clamp(req.y2, PAGE_VIEWPORT.height);
+        await page.mouse.move(x1, y1);
+        await page.mouse.down();
+        for (let i = 1; i <= 12; i++) {
+          await page.mouse.move(x1 + ((x2 - x1) * i) / 12, y1 + ((y2 - y1) * i) / 12);
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        await page.mouse.up();
+        break;
+      }
+      case 'type':
+        await page.keyboard.type(String(req.text || '').slice(0, 200), { delay: 30 });
+        settle = 150;
+        break;
+      case 'key':
+        if (['Enter', 'Backspace', 'Tab', 'Escape'].includes(req.key)) await page.keyboard.press(req.key);
+        if (req.key === 'Enter') settle = 1500; // the page answers a submitted form
+        break;
+      case 'clear': {
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        await page.keyboard.down(mod);
+        await page.keyboard.press('KeyA');
+        await page.keyboard.up(mod);
+        await page.keyboard.press('Backspace');
+        settle = 150;
+        break;
+      }
+      case 'scroll':
+        await page.mouse.move(PAGE_VIEWPORT.width / 2, PAGE_VIEWPORT.height / 2);
+        await page.mouse.wheel({ deltaY: Math.max(-2000, Math.min(2000, Math.round(Number(req.dy) || 0))) });
+        break;
+      default:
+        settle = 0; // 'shot': only a fresh picture
+    }
+    // Ten more minutes from every input: reading a security code from an e-mail takes a while.
+    if (settle) s.loginStartedAt = Date.now();
+    await new Promise((r) => setTimeout(r, settle));
+    // The answer carries a picture taken after this input, not one that was under way before it.
+    if (shooting) await shooting.catch(() => undefined);
+    s.pageShotAt = 0;
+  };
+  const job = inputChain.then(run, run);
+  inputChain = job.catch(() => undefined);
+  await job.catch((e) => log(`sign-in page: an input failed (${(e as Error).message.split('\n')[0]})`));
+  return instagramSessionStatus();
+}
+
 export async function instagramCancelLogin(): Promise<SessionStatus> {
+  if (s.finishing) return instagramSessionStatus(); // Instagram signed the account in already: the save runs to its end
+  const was = s.loginMode;
   await closeLoginBrowser();
   if (s.state === 'login_pending') {
     s.state = 'none';
     s.loginMode = undefined;
     s.error = undefined;
+    if (was === 'page') log('sign-in page closed (cancelled)');
   }
   return instagramSessionStatus();
 }

@@ -37,7 +37,7 @@ Windows 10 (see **Test results** for exactly what was measured):
 | **Launcher** (`home.html`, the landing page): iPad-style icons that open each platform like an app | **Working** |
 | **YouTube, guest mode**: Shorts by hashtag, search, channels; picture + sound as two files played in sync | **Working** (Node server with yt-dlp) – see **YouTube** |
 | **Facebook** (built 2026-10-15): **Reels** = the latest reels of a rotation of public Pages, read from facebook.com's own pages over plain HTTPS (no browser, no yt-dlp, no sign-in); pasted reel links; **For You** = the account's Reels feed after a cookie sign-in; two progressive MP4s per reel (HD 720p, SD 360p), fetched by the viewer itself (CORS `*`) | **Working** on the VM: Reels (Page tabs) signed out, For You with a real account's cookies (2026-10-27: the feed read through facebook.com's own GraphQL query) – see **Facebook** |
-| **Instagram** (built 2026-10-13): **requires a sign-in** (Instagram serves nobody who is signed out): paste/upload the cookies of a signed-in browser (or a sign-in window on the server machine). **Reels** = the latest Reels of a rotation of big public accounts, **For You** = the account's Reels page, `@handle`/link/account search, profiles; one muxed MP4 per Reel | **Working** signed in on the VM (2026-10-14: the Reels tab served 12 videos 22 s after a restart; 2026-10-20: For You filled from the account's Reels page). Follow (built 2026-11-22) has not been run with a session yet – see **Instagram** |
+| **Instagram** (built 2026-10-13): **requires a sign-in** (Instagram serves nobody who is signed out): "Sign in here" shows Instagram's own sign-in page live in the app (2026-12-06; Instagram has no QR code), or paste/upload the cookies of a signed-in browser. **Reels** = the latest Reels of a rotation of big public accounts, **For You** = the account's Reels page, `@handle`/link/account search, profiles; one muxed MP4 per Reel | **Working** signed in on the VM (2026-10-14: the Reels tab served 12 videos 22 s after a restart; 2026-10-20: For You filled from the account's Reels page). Follow (built 2026-11-22) has not been run with a session yet – see **Instagram** |
 | **Live TV** (built 2026-10-28): M3U / M3U8 playlists and Xtream Codes accounts managed in the app's Settings (credentials encrypted on the server), free community playlists built in (iptv-org, Free-TV), a channel browser with provider / group filters, search, logos, favorites and the last channel, a programme guide (XMLTV: the playlist's own, the panel's, or any URL), playback through the server (HLS relayed with the upstream hidden behind encrypted segment tokens; raw MPEG-TS remuxed to HLS with ffmpeg) with clear *loading* / *unavailable* / *unsupported* states | **Working** on the PC (iptv-org US and UK lists, CNN live, the UK guide, a raw MPEG-TS stream through the remux, a DASH channel refused with the reason); an Xtream panel is implemented against the standard API but not yet tried against a real account – see **Live TV** |
 
 ## How it works at a glance
@@ -163,7 +163,7 @@ server/   Fastify 4 + TypeScript (Node 16 compatible)
   src/youtubeSession.ts           YouTube sign-in, both kinds (code / cookies), the account check
   src/youtubeAvatar.ts            channel profile pictures: one small request per channel, kept 30 days
   src/instagram.ts                Instagram through a headless Chrome page: account catalog, embed-page resolver, explore/search/profile/For You, follow
-  src/instagramSession.ts         Instagram sign-in (cookies / window), account check
+  src/instagramSession.ts         Instagram sign-in (its own page shown live in the app / cookies / window), account check
   src/facebook.ts                 Facebook over plain HTTPS: Page listings (catalog), reel pages, explore/profile/search/For You
   src/facebookSession.ts          Facebook sign-in (cookies / window), settings-page account check
   src/ytdlp.ts                    yt-dlp: the warm helper processes (scripts/ytdlp-daemon.py), the CLI, the TikTok fallback resolver
@@ -214,7 +214,7 @@ Configuration is optional. Copy `.env.example` to `server/.env` (or repo-root `.
 | `YOUTUBE_OAUTH_FILE` | `~/.streamanywhere/youtube-oauth.json` | the YouTube code sign-in ("Sign in with a code"): Google's sign-in for TVs, renewed by the server (treat like a password) |
 | `YOUTUBE_PROFILE_DIR` | `~/.streamanywhere/youtube-profile` | browser profile of the YouTube sign-in *window* (deleted at sign-out) |
 | `INSTAGRAM_COOKIES_FILE` | `~/.streamanywhere/instagram-cookies.txt` | the Instagram sign-in (Netscape cookies.txt; treat like a password); `…cookies.meta.json` next to it keeps the User-Agent the cookies came from |
-| `INSTAGRAM_PROFILE_DIR` / `INSTAGRAM_LOGIN_PROFILE_DIR` | `~/.streamanywhere/instagram-profile` / `…-login-profile` | profile of the headless Instagram browser / of the sign-in *window* (both deleted at sign-out) |
+| `INSTAGRAM_PROFILE_DIR` / `INSTAGRAM_LOGIN_PROFILE_DIR` | `~/.streamanywhere/instagram-profile` / `…-login-profile` | profile of the headless Instagram browser / of the sign-in page and *window* (both deleted at sign-out) |
 | `FACEBOOK_COOKIES_FILE` | `~/.streamanywhere/facebook-cookies.txt` | the Facebook sign-in (Netscape cookies.txt; treat like a password); `…cookies.meta.json` next to it keeps the paste's User-Agent |
 | `FACEBOOK_CATALOG_FILE` | `~/.streamanywhere/facebook-catalog.json` | each Page's last listed reels (a cache; deleting it is harmless) |
 | `INSTAGRAM_CATALOG_FILE` | `~/.streamanywhere/instagram-catalog.json` | each account's last listed Reels (a cache; deleting it is harmless) |
@@ -1410,11 +1410,37 @@ Why there is no guest mode, measured 2026-10-13 from the dev machine:
 
 ### Instagram sign-in
 
-Instagram has no QR/TV-code login and challenges scripted password logins, so - like YouTube - the
-sign-in is **the cookies of a browser that is signed in** (paste / choose `cookies.txt`, or a sign-in
-window on the machine running the server; a `sessionid` must be among them). The server keeps only
+Instagram has no QR code and no approval code for the web (checked again 2026-12-06: its web
+sign-in is the username and password form; only its TV apps are approved from a phone), so the
+sign-in is always **a browser's cookies in a file** - and there are three ways to get them:
+
+- **"Sign in here"** (the panel's main button, built 2026-12-06): the server opens Instagram's own
+  sign-in page in a headless browser of its own and the app shows it **live** - a picture of the
+  page (480 x 780, taken when the panel asks, every 2 s) on which taps land where they were made
+  (`POST /api/session/input {platform:'instagram', type:'click', x, y}`), and a typing box above
+  it whose text goes into the field that has the focus on the page (`type`, plus `key`, `clear`,
+  `scroll`). The box names that field ("Typing into: Password") and hides what is typed for a
+  password field. The person signs in there themself: username, password, and whatever Instagram
+  asks next (a security code, "was this you", a puzzle). **Nothing is scripted** - the server
+  never fills a field or presses a button on its own - and what is typed is passed to the page and
+  neither kept nor logged. As soon as instagram.com holds a `sessionid` (and a checkpoint page, if
+  any, has been answered) the page's cookies go to the file, the session is taken out of the
+  sign-in browser's own profile and that browser closes; the account is named from the page that
+  followed the sign-in, else by its id until the Reels page names it. No second browser asks
+  Instagram about the new session. The page closes by itself after 10 minutes without input.
+  Needs no computer and no cookie export, and the session is made by the browser identity and the
+  address that go on using it. Instagram may still treat a sign-in from a datacenter address as
+  unusual and ask for a confirmation - that is answered on the same picture. Verified 2026-12-06
+  on the dev machine against Instagram's real sign-in page up to the form (open, tap, type, clear,
+  scroll, cancel) and, with a planted cookie, from "the page holds a session" to "signed in";
+  **no real account has signed in this way yet**, and it has not run on the VM.
+- **the cookies of a browser that is signed in** (behind "Use browser cookies instead": paste /
+  choose `cookies.txt`; a `sessionid` must be among them);
+- **a sign-in window** on the machine running the server (a desktop, not the VM).
+
+The server keeps only
 instagram.com cookies in `INSTAGRAM_COOKIES_FILE`, next to them the **identity of the browser they came
-from** (`…cookies.meta.json`: the paste request's own `User-Agent`, or the sign-in window's) - Instagram
+from** (`…cookies.meta.json`: the paste request's own `User-Agent`, or the sign-in page's / window's) - Instagram
 ties a web session to the browser that made it and answers `useragent mismatch` otherwise - and its
 headless browser presents that identity (with matching client hints for Chrome/Edge). Paste from the
 browser you exported with, and export the whole file: a thin export (no `mid`, `ig_did`, `datr`) is
