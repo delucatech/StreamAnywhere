@@ -1,4 +1,10 @@
-/* Parental controls (parent.html): a plain settings page, for a phone, the car's screen or a desktop. */
+/*
+ * Parental controls (parent.html). One section on screen at a time.
+ *  - A phone (the default here): the sections are a bar at the bottom, inside the safe area; forms
+ *    stack, buttons are at least 44 px tall, text fields are 16 px so iOS does not zoom into them.
+ *  - 900 px and wider (a desktop, an iPad on its side, the car): the sections are a column on the
+ *    left and the page keeps a readable width beside it.
+ */
 :root {
   --bg: #0b1020;
   --card: rgba(22, 28, 50, 0.9);
@@ -10,6 +16,9 @@
   --err: #ff5c6c;
   --ok: #2ee6a6;
   --warn: #ffb648;
+  /* the height of the bar of sections (a phone), without the safe area under it */
+  --tabs-h: 58px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color-scheme: dark;
 }
@@ -23,9 +32,13 @@ body {
   background: var(--bg);
   color: var(--text);
 }
+html {
+  -webkit-text-size-adjust: 100%;
+}
 .par-body {
   font-size: 16px;
   line-height: 1.4;
+  -webkit-tap-highlight-color: transparent;
 }
 .hidden {
   display: none !important;
@@ -33,53 +46,107 @@ body {
 a {
   color: var(--accent);
 }
-.par-page {
-  max-width: 900px;
+
+/* ---------------------------------------------------------------- the frame */
+.par-main {
+  max-width: 760px;
   margin: 0 auto;
-  padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(70px + env(safe-area-inset-bottom, 0px));
+  padding: calc(12px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(var(--tabs-h) + var(--safe-b) + 56px)
+    calc(14px + env(safe-area-inset-left, 0px));
 }
 .par-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 14px;
 }
 .par-top h1 {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
-  font-size: 1.35em;
+  font-size: 1.2em;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .par-nav {
   flex: 0 0 auto;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--text);
   text-decoration: none;
+  font-size: 0.9em;
   font-weight: 600;
   white-space: nowrap;
 }
 
+/* the sections: a bar at the bottom */
+.par-tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  height: calc(var(--tabs-h) + var(--safe-b));
+  padding: 0 env(safe-area-inset-right, 0px) var(--safe-b) env(safe-area-inset-left, 0px);
+  background: rgba(13, 18, 36, 0.94);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border-top: 1px solid var(--border);
+}
+.par-tabs a {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 600;
+}
+.par-tabs svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.par-tabs a.on {
+  color: var(--accent);
+}
+/* "something here needs you" */
+.par-dot {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  margin-left: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--err);
+}
+
+/* ---------------------------------------------------------------- cards and text */
 .par-card {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
   padding: 16px;
   margin-bottom: 14px;
 }
 .par-card h2 {
   margin: 0 0 8px;
-  font-size: 1.1em;
-}
-.par-card h3 {
-  margin: 14px 0 6px;
-  font-size: 0.95em;
-  color: var(--muted);
-}
-.par-count {
-  font-weight: 400;
-  color: var(--muted);
+  font-size: 1.08em;
 }
 .par-text {
   margin: 0 0 10px;
@@ -92,26 +159,73 @@ a {
 .par-warn {
   color: var(--warn);
 }
+.par-empty {
+  color: var(--muted);
+  font-size: 0.92em;
+}
 
+/* a line of the overview that leads to a section */
+.par-go {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  color: var(--text);
+  text-decoration: none;
+}
+.par-go:first-of-type {
+  border-top: 0;
+}
+.par-go span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.par-go b,
+.par-go small {
+  display: block;
+}
+.par-go small {
+  color: var(--muted);
+  font-size: 0.88em;
+}
+.par-go small.par-warn {
+  color: var(--warn);
+}
+.par-go::after {
+  content: '\203A';
+  flex: 0 0 auto;
+  margin-left: 10px;
+  font-size: 1.5em;
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------- forms */
 .par-line {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 10px;
 }
+/* the field takes a line of its own; its buttons share the next one */
 .par-line input {
-  flex: 1 1 220px;
+  flex: 1 1 100%;
   min-width: 0;
+}
+.par-line .par-btn {
+  flex: 1 1 0;
 }
 input[type='text'],
 input[type='password'],
 input[type='number'] {
   font: inherit;
+  font-size: 16px;
   color: var(--text);
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 12px;
+  padding: 11px 12px;
+  min-height: 46px;
 }
 input:focus-visible,
 button:focus-visible,
@@ -125,7 +239,8 @@ a:focus-visible {
   color: var(--accent-ink);
   background: var(--accent);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 12px;
+  min-height: 46px;
   padding: 10px 14px;
   cursor: pointer;
   white-space: nowrap;
@@ -140,82 +255,55 @@ a:focus-visible {
   background: #b3263a;
 }
 .par-btn.small {
-  padding: 5px 10px;
-  font-size: 0.85em;
-  border-radius: 8px;
+  min-height: 40px;
+  padding: 7px 12px;
+  font-size: 0.9em;
+  border-radius: 10px;
 }
 .par-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-/* ---- waiting: the pressed control turns into a spinner until the server has answered */
-@keyframes par-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.par-btn.busy,
-.par-chip button.busy {
-  position: relative;
-  color: transparent !important;
-  opacity: 1;
-  cursor: progress;
-}
-.par-btn.busy::after,
-.par-chip button.busy::after,
-.par-choice.busy::after,
-.par-status.wait::before {
-  content: '';
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  border-top-color: #fff;
-  animation: par-spin 0.8s linear infinite;
-}
-.par-btn.busy::after,
-.par-chip button.busy::after {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  margin: -9px 0 0 -9px;
-}
-/* on the yellow button the spinner is dark */
-.par-btn.busy:not(.ghost):not(.danger)::after {
-  border-color: rgba(42, 33, 0, 0.25);
-  border-top-color: var(--accent-ink);
-}
-.par-choice.busy {
-  cursor: progress;
-}
-.par-choice.busy span {
-  opacity: 0.6;
-}
-.par-choice.busy::after {
-  flex: 0 0 auto;
-  margin-top: 3px;
-}
-
-.par-choice {
+/* "what is shown": two choices, the chosen one framed */
+.par-pick {
   display: flex;
-  gap: 10px;
   align-items: flex-start;
-  padding: 7px 0;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   cursor: pointer;
 }
-.par-choice input {
+.par-pick.on {
+  border-color: var(--accent);
+  background: rgba(255, 213, 74, 0.08);
+}
+.par-pick input {
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  margin: 1px 0 0;
+  width: 22px;
+  height: 22px;
+  margin: 0;
   accent-color: var(--accent);
+}
+.par-pick b,
+.par-pick small,
+.par-switch b,
+.par-switch small {
+  display: block;
+}
+.par-pick small,
+.par-switch small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.88em;
 }
 .par-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 8px 0;
+  margin: 12px 0 0;
 }
 .par-grid label {
   display: flex;
@@ -223,9 +311,59 @@ a:focus-visible {
   gap: 4px;
   font-size: 0.88em;
   color: var(--muted);
-  flex: 1 1 180px;
+  flex: 1 1 150px;
 }
 
+/* a switch: the words on the left, the switch on the right */
+.par-switch {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+.par-switch:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+.par-switch span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.par-switch input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 32px;
+  margin: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  transition: background-color 0.18s;
+}
+.par-switch input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  transition: transform 0.18s;
+}
+.par-switch input:checked {
+  background: var(--ok);
+}
+.par-switch input:checked::after {
+  transform: translateX(20px);
+}
+
+/* ---------------------------------------------------------------- lists */
 .par-chips {
   display: flex;
   flex-wrap: wrap;
@@ -236,26 +374,21 @@ a:focus-visible {
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  padding: 6px 6px 6px 12px;
+  min-height: 40px;
+  padding: 4px 4px 4px 14px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.06);
-}
-.par-chip.plain {
-  padding-right: 12px;
 }
 .par-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.par-chip small {
-  color: var(--muted);
-}
 .par-chip button {
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 0;
   background: rgba(255, 255, 255, 0.14);
@@ -264,10 +397,6 @@ a:focus-visible {
   line-height: 1;
   cursor: pointer;
 }
-.par-empty {
-  color: var(--muted);
-  font-size: 0.88em;
-}
 .par-list {
   list-style: none;
   margin: 0;
@@ -275,34 +404,128 @@ a:focus-visible {
 }
 .par-list li {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   padding: 8px 0;
   border-top: 1px solid var(--border);
 }
 .par-list li span {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
+/* which list of a section is on screen: pills that scroll sideways when they do not fit */
+.par-segs {
+  display: flex;
+  gap: 8px;
+  margin: 0 -14px 12px;
+  padding: 2px 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.par-segs::-webkit-scrollbar {
+  display: none;
+}
+.par-seg {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 0.92em;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.par-seg small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 0.92em;
+  font-weight: 600;
+}
+.par-seg.on {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: transparent;
+}
+.par-seg.on small {
+  color: rgba(42, 33, 0, 0.7);
+}
+.par-seg.alert:not(.on) small {
+  color: var(--warn);
+}
+.par-seg-note {
+  margin: -4px 2px 10px;
+}
+
+/* a card that holds rows */
+.par-rows:empty {
+  display: none;
+}
+.par-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.par-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.par-row:last-child {
+  padding-bottom: 2px;
+}
+.par-row-text {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.par-row-text b,
+.par-row-text small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.par-row-text small {
+  color: var(--muted);
+  font-size: 0.88em;
+}
+.par-row-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* a video */
 .par-video {
   display: flex;
-  gap: 12px;
-  padding: 10px 0;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 0;
   border-top: 1px solid var(--border);
 }
 .par-video:first-child {
   border-top: 0;
+  padding-top: 2px;
+}
+.par-video:last-child {
+  padding-bottom: 2px;
 }
 .par-video img {
   flex: 0 0 auto;
-  width: 128px;
-  height: 72px;
+  width: 112px;
+  height: 63px;
   object-fit: cover;
   border-radius: 8px;
   background: #000;
 }
 .par-video-body {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
 }
 .par-video-title {
@@ -326,10 +549,14 @@ a:focus-visible {
   color: var(--muted);
 }
 .par-video-actions {
+  flex: 1 1 100%;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+  gap: 8px;
+}
+/* a phone: the buttons share the width evenly, each a full thumb wide */
+.par-video-actions .par-btn {
+  flex: 1 1 0;
 }
 .par-badge {
   display: inline-block;
@@ -339,6 +566,7 @@ a:focus-visible {
   font-weight: 700;
   margin-right: 6px;
   vertical-align: 1px;
+  white-space: nowrap;
 }
 .par-badge.block {
   background: #b3263a;
@@ -357,17 +585,174 @@ a:focus-visible {
   margin: 0 0 0 8px;
 }
 
+/* ---------------------------------------------------------------- everything about one video */
+.par-sheet {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+.par-sheet-box {
+  width: 100%;
+  max-width: 540px;
+  max-height: 88%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 16px calc(52px + var(--safe-b));
+  border-radius: 20px 20px 0 0;
+  background: #171d35;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+}
+.par-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.par-sheet-head div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.par-sheet-head b,
+.par-sheet-head small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.par-sheet-head small {
+  color: var(--muted);
+  font-size: 0.88em;
+}
+.par-sheet-x {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.3em;
+  line-height: 1;
+  cursor: pointer;
+}
+.par-act {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 40px 10px 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.par-act b,
+.par-act small {
+  display: block;
+}
+.par-act small {
+  color: var(--muted);
+  font-size: 0.86em;
+}
+.par-act.danger b {
+  color: var(--err);
+}
+/* while one of its actions runs, the others cannot be pressed */
+.par-sheet.working .par-act:not(.busy),
+.par-sheet.working .par-sheet-x {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------- waiting */
+/* the pressed control turns into a spinner until the server has answered */
+@keyframes par-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.par-btn.busy,
+.par-chip button.busy {
+  position: relative;
+  color: transparent !important;
+  opacity: 1;
+  cursor: progress;
+}
+.par-btn.busy::after,
+.par-chip button.busy::after,
+.par-act.busy::after,
+.par-switch.busy::before,
+.par-pick.busy::after,
+.par-status.wait::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  animation: par-spin 0.8s linear infinite;
+}
+.par-btn.busy::after,
+.par-chip button.busy::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -9px 0 0 -9px;
+}
+/* on the yellow button the spinner is dark */
+.par-btn.busy:not(.ghost):not(.danger)::after {
+  border-color: rgba(42, 33, 0, 0.25);
+  border-top-color: var(--accent-ink);
+}
+.par-act.busy::after {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  margin-top: -9px;
+}
+.par-switch.busy,
+.par-pick.busy {
+  cursor: progress;
+}
+.par-switch.busy span,
+.par-pick.busy span {
+  opacity: 0.6;
+}
+.par-switch.busy::before {
+  flex: 0 0 auto;
+  order: 2;
+}
+.par-switch.busy input {
+  order: 3;
+}
+.par-pick.busy::after {
+  flex: 0 0 auto;
+  margin: 4px 0 0 auto;
+}
+
+/* one quiet line: above the bar of sections */
 .par-status {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
-  z-index: 20;
-  padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(var(--tabs-h) + var(--safe-b));
+  z-index: 50;
+  padding: 18px 14px 8px;
   text-align: center;
-  font-size: 0.85em;
-  color: var(--muted);
-  background: linear-gradient(to top, rgba(11, 16, 32, 0.97) 60%, rgba(11, 16, 32, 0));
+  font-size: 0.88em;
+  color: var(--text);
+  background: linear-gradient(to top, rgba(11, 16, 32, 0.97) 55%, rgba(11, 16, 32, 0));
   pointer-events: none;
 }
 .par-status.err {
@@ -380,13 +765,115 @@ a:focus-visible {
   border-color: rgba(244, 246, 251, 0.25);
   border-top-color: var(--text);
 }
+/* over an open sheet the line sits at the very bottom, in the room the sheet leaves for it */
+.sheet-open .par-status {
+  bottom: 0;
+  padding-bottom: calc(10px + var(--safe-b));
+  background: none;
+}
 
-@media (max-width: 560px) {
-  .par-top h1 {
-    font-size: 1.05em;
-  }
+/* a narrow phone: the picture of a video is smaller */
+@media (max-width: 400px) {
   .par-video img {
     width: 96px;
     height: 54px;
+  }
+  .par-nav {
+    padding: 8px 10px;
+  }
+}
+
+/* room for a field and its buttons on one line */
+@media (min-width: 620px) {
+  .par-line input {
+    flex: 1 1 240px;
+  }
+  .par-line .par-btn {
+    flex: 0 0 auto;
+  }
+  .par-video img {
+    width: 144px;
+    height: 81px;
+  }
+  /* the buttons keep their own width and start under the text, beside the picture */
+  .par-video-actions {
+    padding-left: 156px;
+  }
+  .par-video-actions .par-btn {
+    flex: 0 0 auto;
+  }
+}
+
+/* a wide screen: the sections are a column on the left */
+@media (min-width: 900px) {
+  .par-body {
+    padding-left: 232px;
+  }
+  .par-tabs {
+    top: 0;
+    right: auto;
+    width: 232px;
+    height: auto;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: calc(22px + env(safe-area-inset-top, 0px)) 12px 12px calc(12px + env(safe-area-inset-left, 0px));
+    border-top: 0;
+    border-right: 1px solid var(--border);
+  }
+  .par-tabs a {
+    flex: 0 0 auto;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    font-size: 15px;
+  }
+  .par-tabs a.on {
+    background: rgba(255, 213, 74, 0.12);
+  }
+  .par-tabs a:hover {
+    color: var(--text);
+  }
+  .par-tabs a.on:hover {
+    color: var(--accent);
+  }
+  .par-dot {
+    position: static;
+    margin-left: auto;
+  }
+  .par-main {
+    max-width: 860px;
+    padding: 22px 28px 80px;
+  }
+  .par-top h1 {
+    font-size: 1.45em;
+  }
+  .par-segs {
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+    flex-wrap: wrap;
+  }
+  .par-status {
+    left: 232px;
+    bottom: 0;
+    padding-bottom: 12px;
+  }
+  /* the sheet is a box in the middle */
+  .par-sheet {
+    align-items: center;
+    padding-left: 232px;
+  }
+  .par-sheet-box {
+    border-radius: 20px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 20px;
+  }
+  .sheet-open .par-status {
+    padding-bottom: 12px;
+    background: linear-gradient(to top, rgba(11, 16, 32, 0.97) 55%, rgba(11, 16, 32, 0));
   }
 }

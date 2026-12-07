@@ -13,130 +13,201 @@
     <link rel="stylesheet" href="/src/parent/parent.css" />
   </head>
   <body class="par-body">
-    <!-- Parental controls of kids mode (kids.html): what a child may see on YouTube, and what was decided. Parents only. -->
-    <div class="par-page">
+    <!--
+      Parental controls of kids mode (kids.html): what a child may see on YouTube, and what was decided.
+      Parents only. Made for a phone first: five sections, one on screen at a time, picked from a bar
+      at the bottom (a column on the left on a wide screen). The section is in the address (#rules,
+      #videos/failed), so Back moves between sections and a reload stays where it was.
+    -->
+    <nav class="par-tabs" id="tabs" aria-label="Sections">
+      <a href="#home" data-tab="home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" /></svg>
+        <span>Overview</span>
+      </a>
+      <a href="#rules" data-tab="rules">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.2c0 4.3-2.8 7.6-7 9.3-4.2-1.700-7-5-7-9.300V6z" /><path d="m8.800 12 2.300 2.300 4.200-4.400" /></svg>
+        <span>Rules</span>
+      </a>
+      <a href="#channels" data-tab="channels">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="7.500" width="17" height="12" rx="2" /><path d="m8.500 3.500 3.500 4 3.500-4" /></svg>
+        <span>Channels</span>
+      </a>
+      <a href="#videos" data-tab="videos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="2.500" /><path d="M10.200 9.200v5.600l4.800-2.800z" /></svg>
+        <span>Videos</span>
+        <b class="par-dot hidden" id="videosDot" aria-label="Some videos need your attention"></b>
+      </a>
+      <a href="#watched" data-tab="watched">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500" /><path d="M12 7.500V12l3 2" /></svg>
+        <span>Watched</span>
+      </a>
+    </nav>
+
+    <div class="par-main">
       <header class="par-top">
-        <a id="homeLink" class="par-nav" href="home.html">&#8249; Home</a>
-        <h1>Parental controls</h1>
+        <a id="homeLink" class="par-nav" href="home.html" aria-label="Back to the apps">&#8249; Apps</a>
+        <h1 id="pageTitle">Parental controls</h1>
         <a class="par-nav" href="kids.html">Kids screen &#8250;</a>
       </header>
 
-      <section class="par-card">
-        <h2>Kids sign-in</h2>
-        <p class="par-text" id="signinText"></p>
-        <form class="par-line" id="pwForm" autocomplete="off">
-          <input type="password" id="pwInput" placeholder="New kids password" autocomplete="new-password" minlength="4" />
-          <button type="submit" class="par-btn">Set password</button>
-          <button type="button" class="par-btn ghost hidden" id="pwRemove">Remove</button>
-        </form>
-        <p class="par-note">
-          On the child's TV or iPad, open this site and enter the kids password instead of yours: that device then shows only the kids screen.
-          <a href="/logout">Sign this device out</a> to do that here.
-        </p>
-      </section>
-
-      <section class="par-card">
-        <h2>What is shown</h2>
-        <label class="par-choice"><input type="radio" name="mode" value="approved" /> <span><b>Approved channels only.</b> Nothing else appears, and nothing needs the AI.</span></label>
-        <label class="par-choice"><input type="radio" name="mode" value="screened" /> <span><b>Approved channels, plus screened videos.</b> Videos found by your search words appear once the AI has checked them.</span></label>
-        <div class="par-grid">
-          <label>Child's age <input type="number" id="ageInput" min="1" max="17" inputmode="numeric" placeholder="not given" /></label>
-          <label>Longest video (minutes) <input type="number" id="maxInput" min="1" max="600" inputmode="numeric" placeholder="any length" /></label>
+      <!-- ============================== Overview -->
+      <section class="par-view" data-view="home">
+        <div class="par-card">
+          <h2>At a glance</h2>
+          <a class="par-go" href="#rules">
+            <span><b>What is shown</b><small id="sumRules"></small></span>
+          </a>
+          <a class="par-go" href="#channels">
+            <span><b>Channels</b><small id="sumChannels"></small></span>
+          </a>
+          <a class="par-go" href="#videos" id="sumVideosLink">
+            <span><b>Videos</b><small id="sumVideos"></small></span>
+          </a>
+          <a class="par-go" href="#watched">
+            <span><b>Watched</b><small id="sumWatched"></small></span>
+          </a>
         </div>
-        <label class="par-choice"><input type="checkbox" id="baselineBox" /> <span>Also block what is plainly not for children (sexual content, graphic violence, drugs, heavy swearing)</span></label>
-        <label class="par-choice"><input type="checkbox" id="ytKidsBox" /> <span><b>Everything that is in YouTube Kids is allowed, without a check.</b> Its Shows, Music, Learning and Explore become rows on the kids screen, and the child's search asks YouTube Kids (for the age above: 4 and under, 5 to 8, or 9 to 12). Blocked channels and blocked words still apply; the AI is not asked.</span></label>
-        <label class="par-choice"><input type="checkbox" id="searchBox" /> <span>The child may search (only allowed videos are shown)</span></label>
-        <label class="par-choice"><input type="checkbox" id="trustBox" /> <span>A channel whose last 10 checked videos were all fine is trusted: after that only 1 in 5 of its videos is checked</span></label>
+
+        <div class="par-card">
+          <h2>Kids sign-in</h2>
+          <p class="par-text" id="signinText"></p>
+          <form class="par-line" id="pwForm" autocomplete="off">
+            <input type="password" id="pwInput" placeholder="New kids password" autocomplete="new-password" minlength="4" />
+            <button type="submit" class="par-btn">Set password</button>
+            <button type="button" class="par-btn ghost hidden" id="pwRemove">Remove</button>
+          </form>
+          <p class="par-note">
+            On the child's TV or iPad, open this site and enter the kids password instead of yours: that device then shows only the kids screen.
+            <a href="/logout">Sign this device out</a> to do that here.
+          </p>
+        </div>
+
+        <div class="par-card">
+          <h2>The AI</h2>
+          <p class="par-text" id="aiText"></p>
+        </div>
       </section>
 
-      <section class="par-card">
-        <h2>Channels</h2>
-        <p class="par-note">Videos of an approved channel are shown without any check. Videos of a blocked channel are never shown.</p>
-        <form class="par-line" id="channelForm" autocomplete="off">
-          <input type="text" id="channelInput" placeholder="@name, a channel's address, or one of its videos" autocapitalize="off" spellcheck="false" />
-          <button type="submit" class="par-btn" data-action="approve">Approve</button>
-          <button type="submit" class="par-btn danger" data-action="block">Block</button>
-        </form>
-        <h3>Approved <span class="par-count" id="approvedCount"></span></h3>
-        <div class="par-chips" id="approvedList"></div>
-        <h3>Blocked <span class="par-count" id="blockedCount"></span></h3>
-        <div class="par-chips" id="blockedList"></div>
+      <!-- ============================== Rules -->
+      <section class="par-view hidden" data-view="rules">
+        <div class="par-card">
+          <h2>What is shown</h2>
+          <label class="par-pick"
+            ><input type="radio" name="mode" value="approved" /> <span><b>Approved channels only</b><small>Nothing else appears, and nothing needs the AI.</small></span></label
+          >
+          <label class="par-pick"
+            ><input type="radio" name="mode" value="screened" />
+            <span><b>Approved channels, plus screened videos</b><small>Videos found by your search words appear once the AI has checked them.</small></span></label
+          >
+          <div class="par-grid">
+            <label>Child's age <input type="number" id="ageInput" min="1" max="17" inputmode="numeric" placeholder="not given" /></label>
+            <label>Longest video (minutes) <input type="number" id="maxInput" min="1" max="600" inputmode="numeric" placeholder="any length" /></label>
+          </div>
+        </div>
+
+        <div class="par-card">
+          <h2>Switches</h2>
+          <label class="par-switch"
+            ><span
+              ><b>Everything in YouTube Kids</b
+              ><small
+                >Allowed without a check. Its Shows, Music, Learning and Explore become rows on the kids screen, and the child's search asks YouTube Kids (for the age above: 4 and under, 5 to
+                8, or 9 to 12). Blocked channels and blocked words still apply; the AI is not asked.</small
+              ></span
+            ><input type="checkbox" id="ytKidsBox"
+          /></label>
+          <label class="par-switch"
+            ><span><b>The child may search</b><small>Only allowed videos are shown.</small></span><input type="checkbox" id="searchBox"
+          /></label>
+          <label class="par-switch"
+            ><span><b>Block what is plainly not for children</b><small>Sexual content, graphic violence, drugs, heavy swearing.</small></span><input type="checkbox" id="baselineBox"
+          /></label>
+          <label class="par-switch"
+            ><span><b>Trust channels that keep passing</b><small>After a channel's last 10 checked videos were all fine, only 1 in 5 of its videos is checked.</small></span
+            ><input type="checkbox" id="trustBox"
+          /></label>
+        </div>
+
+        <div class="par-card">
+          <h2>Things my child should not see</h2>
+          <p class="par-note">In your own words, one at a time. The AI reads each video's captions (or watches the video) against these: it blocks the video, or marks the parts to skip. Changing this list has every video checked again.</p>
+          <form class="par-line" id="topicForm" autocomplete="off">
+            <input type="text" id="topicInput" placeholder="For example: talk about dating" />
+            <button type="submit" class="par-btn">Add</button>
+          </form>
+          <ul class="par-list" id="topicList"></ul>
+        </div>
+
+        <div class="par-card">
+          <h2>Blocked words</h2>
+          <p class="par-note">A video with one of these in its title, description, tags or channel name is never shown. No AI is needed for these.</p>
+          <form class="par-line" id="wordForm" autocomplete="off">
+            <input type="text" id="wordInput" placeholder="A word or a phrase" autocapitalize="off" />
+            <button type="submit" class="par-btn">Add</button>
+          </form>
+          <div class="par-chips" id="wordList"></div>
+        </div>
+
+        <div class="par-card" id="searchCard">
+          <h2>Search words</h2>
+          <p class="par-note">Each one becomes a row on the kids screen: its YouTube results, once the AI has checked them. Used when "plus screened videos" is chosen above.</p>
+          <form class="par-line" id="searchWordForm" autocomplete="off">
+            <input type="text" id="searchWordInput" placeholder="For example: science experiments for kids" />
+            <button type="submit" class="par-btn">Add</button>
+          </form>
+          <div class="par-chips" id="searchList"></div>
+        </div>
       </section>
 
-      <section class="par-card">
-        <h2>Blocked words</h2>
-        <p class="par-note">A video with one of these in its title, description, tags or channel name is never shown. No AI is needed for these.</p>
-        <form class="par-line" id="wordForm" autocomplete="off">
-          <input type="text" id="wordInput" placeholder="A word or a phrase" autocapitalize="off" />
-          <button type="submit" class="par-btn">Add</button>
-        </form>
-        <div class="par-chips" id="wordList"></div>
+      <!-- ============================== Channels -->
+      <section class="par-view hidden" data-view="channels">
+        <div class="par-card">
+          <h2>Add a channel</h2>
+          <p class="par-note">Videos of an approved channel are shown without any check. Videos of a blocked channel are never shown.</p>
+          <form class="par-line" id="channelForm" autocomplete="off">
+            <input type="text" id="channelInput" placeholder="@name, a channel's address, or one of its videos" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="par-btn" data-action="approve">Approve</button>
+            <button type="submit" class="par-btn danger" data-action="block">Block</button>
+          </form>
+        </div>
+        <div class="par-segs" id="channelSegs" role="tablist"></div>
+        <div class="par-card par-rows" id="channelList"></div>
       </section>
 
-      <section class="par-card">
-        <h2>Things my child should not see</h2>
-        <p class="par-note">In your own words, one per line. The AI reads each video's captions (or watches the video) against these: it blocks the video, or marks the parts to skip. Changing this list has every video checked again.</p>
-        <form class="par-line" id="topicForm" autocomplete="off">
-          <input type="text" id="topicInput" placeholder="For example: talk about dating or boyfriends and girlfriends" />
-          <button type="submit" class="par-btn">Add</button>
-        </form>
-        <ul class="par-list" id="topicList"></ul>
-      </section>
-
-      <section class="par-card" id="searchCard">
-        <h2>Search words</h2>
-        <p class="par-note">Each one becomes a row on the kids screen: its YouTube results, once the AI has checked them. Used when "plus screened videos" is chosen above.</p>
-        <form class="par-line" id="searchWordForm" autocomplete="off">
-          <input type="text" id="searchWordInput" placeholder="For example: science experiments for kids" />
-          <button type="submit" class="par-btn">Add</button>
-        </form>
-        <div class="par-chips" id="searchList"></div>
-      </section>
-
-      <section class="par-card">
-        <h2>One video</h2>
-        <p class="par-note">Approve or block a single video yourself, or have the AI check it now and see what it finds.</p>
-        <form class="par-line" id="videoForm" autocomplete="off">
-          <input type="text" id="videoInput" placeholder="A YouTube video's address" autocapitalize="off" spellcheck="false" />
-          <button type="submit" class="par-btn" data-action="screen">Check with AI</button>
-          <button type="submit" class="par-btn" data-action="approve">Approve</button>
-          <button type="submit" class="par-btn danger" data-action="block">Block</button>
-        </form>
-        <div id="videoResult"></div>
-      </section>
-
-      <section class="par-card">
-        <h2>The AI</h2>
-        <p class="par-text" id="aiText"></p>
-      </section>
-
-      <section class="par-card">
-        <h2>Blocked and shortened videos <span class="par-count" id="reviewCount"></span></h2>
-        <p class="par-note">Newest first. "Approve" and "Block" are your own decision for that one video and overrule everything else.</p>
-        <div class="par-videos" id="reviewList"></div>
+      <!-- ============================== Videos -->
+      <section class="par-view hidden" data-view="videos">
+        <div class="par-card">
+          <h2>One video</h2>
+          <p class="par-note">Approve or block a single video yourself, or have the AI check it now and see what it finds.</p>
+          <form class="par-line" id="videoForm" autocomplete="off">
+            <input type="text" id="videoInput" placeholder="A YouTube video's address" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="par-btn ghost" data-action="screen">Check with AI</button>
+            <button type="submit" class="par-btn" data-action="approve">Approve</button>
+            <button type="submit" class="par-btn danger" data-action="block">Block</button>
+          </form>
+          <div class="par-rows" id="videoResult"></div>
+        </div>
+        <div class="par-segs" id="videoSegs" role="tablist"></div>
+        <p class="par-note par-seg-note" id="videoSegNote"></p>
+        <div class="par-card par-rows" id="videoList"></div>
         <button type="button" class="par-btn ghost hidden" id="reviewMore">Show all</button>
       </section>
 
-      <section class="par-card hidden" id="failedCard">
-        <h2>Could not be checked <span class="par-count" id="failedCount"></span></h2>
-        <p class="par-note">Hidden from the kids screen until you approve them or the AI manages to check them.</p>
-        <div class="par-videos" id="failedList"></div>
+      <!-- ============================== Watched -->
+      <section class="par-view hidden" data-view="watched">
+        <div class="par-card par-rows" id="historyList"></div>
       </section>
+    </div>
 
-      <section class="par-card hidden" id="waitingCard">
-        <h2>Waiting for the AI <span class="par-count" id="waitingCount"></span></h2>
-        <div class="par-videos" id="waitingList"></div>
-      </section>
-
-      <section class="par-card">
-        <h2>Watched <span class="par-count" id="historyCount"></span></h2>
-        <div class="par-videos" id="historyList"></div>
-      </section>
-
-      <section class="par-card hidden" id="trustCard">
-        <h2>Channels the AI has checked</h2>
-        <div class="par-chips" id="trustList"></div>
-      </section>
+    <!-- Everything that can be done with one video: opened by "More" on its row -->
+    <div class="par-sheet hidden" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="par-sheet-box">
+        <div class="par-sheet-head">
+          <div><b id="sheetTitle"></b><small id="sheetSub"></small></div>
+          <button type="button" class="par-sheet-x" id="sheetClose" aria-label="Close">&#215;</button>
+        </div>
+        <div id="sheetActs"></div>
+      </div>
     </div>
 
     <!-- one quiet line for whatever is being waited for -->

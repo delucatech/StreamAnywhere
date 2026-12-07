@@ -1382,22 +1382,43 @@ Extensions: Samsung TVs from about 2019 on (Tizen 5.0). A 2017 or 2018 model wil
 
 ### The Parental controls (`client/parent.html`, `client/src/parent/`)
 
-The kids password; what is shown (approved channels only, or plus screened videos); whether
-everything in YouTube Kids is allowed; the child's age; the longest video; channels to approve or block (typed as `@name`, a channel's address, or
-the address of one of its videos); blocked words; the things the child should not see; search
-words; one video to approve, block or have checked now; the AI's state (requests and minutes of
-video today, what is waiting, a pause and its reason); and the lists: blocked and shortened videos
-with the reason and the parts, videos that could not be checked, videos waiting, what was watched,
-and each channel's record. Every video in a list can be approved or blocked, and its channel too.
+Five sections, one on screen at a time (rebuilt 2026-12-07; before that everything was one long
+page). On a phone they are a bar at the bottom, inside the safe area; from 900 px on (a desktop,
+an iPad on its side, the car) a column on the left. The section, and the list shown inside
+Channels and Videos, is in the address (`#rules`, `#videos/failed`): Back moves between sections
+and a reload stays where it was.
 
-A video's row names the list its channel is on ("Channel approved" / "Channel blocked") and offers
-only what can still be done with it ("Remove channel approval", "Unblock channel"). A pressed
-button turns into a spinner and cannot be pressed twice until the server has answered; the line at
-the bottom names the wait, then says what was saved, read from the saved state ("NASA is approved:
-its videos are shown without a check"). A channel taken from a video is saved at once (the video
-proves it exists); only a channel typed by hand is read from YouTube first, which takes yt-dlp
-several seconds. Before 2026-12-07 every channel button waited for that reading and the rows
-looked the same afterwards, which read as "the button does nothing".
+| Section | What is there |
+|---|---|
+| **Overview** | "At a glance": one line each for what is shown, the channels, the videos and what was watched, each leading to its section (the Videos line goes to "Could not be checked" while there are any). The kids password. The AI's state (requests and minutes of video today, what is waiting, a pause and its reason) |
+| **Rules** | What is shown (approved channels only, or plus screened videos), the child's age, the longest video; switches (everything in YouTube Kids, search, the baseline, earned trust); the things the child should not see; blocked words; search words |
+| **Channels** | Add a channel (typed as `@name`, a channel's address, or the address of one of its videos) to approve or block; then one list at a time: Approved, Blocked (a block made on the kids screen says so), Checked by the AI (each channel's record) |
+| **Videos** | One video to approve, block or have checked now; then one list at a time: Blocked or shortened (with the reason and the parts), Approved by you, Could not be checked, Waiting for the AI |
+| **Watched** | What was played, for how long, how often |
+
+A video's row has "Approve", "Block" ("Undo" when the decision is the parent's own) and "More",
+which opens a sheet with everything that can be done with the video and its channel, each with a
+line that says what it means, and "Open on YouTube". The row names the list its channel is on
+("Channel approved" / "Channel blocked"); the sheet offers only what can still be done ("Remove
+the approval of ...", "Unblock ...").
+
+**A video a parent approved is not a blocked video.** The server's review list
+(`kidsReview()`) holds every decision a parent made, approvals included, because the kids screen's
+"Picked for you" row is read from it. Until 2026-12-07 the page showed that whole list under
+"Blocked and shortened videos", so approving a video made it appear there. The page now splits
+the list: blocked or with parts skipped on one side, approved by the parent on the other.
+
+A pressed button (or switch) turns into a spinner and cannot be pressed twice until the server has
+answered; the line above the bar names the wait, then says what was saved, read from the saved
+state ("NASA is approved: its videos are shown without a check"). A red dot sits on "Videos" while
+some could not be checked. A channel taken from a video is saved at once (the video proves it
+exists); only a channel typed by hand is read from YouTube first, which takes yt-dlp several
+seconds.
+
+For a phone: text fields are 16 px (iOS does not zoom into them), buttons are at least 40 px tall
+and a video's three buttons share the row's width, a field and its buttons stack below 620 px,
+the lists inside a section are pills that scroll sideways. Tried in a desktop browser at 375 x 812
+and at 1280 x 800; not on a real iPhone.
 
 ### Server pieces
 

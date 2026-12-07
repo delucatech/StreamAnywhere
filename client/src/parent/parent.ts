@@ -4,9 +4,14 @@
  * Everything on this page is the server's state (GET /api/parent/kids); every change is one POST
  * that answers with the new state, which is drawn again. Nothing is kept on the device. The page is
  * for parents only: the server refuses these routes to a device signed in with the kids password.
+ *
+ * Five sections, one on screen at a time (Overview, Rules, Channels, Videos, Watched). The section,
+ * and the list shown inside Channels and Videos, is in the address (#videos/failed): Back moves
+ * between sections, a reload stays where it was, and the overview's lines are plain links.
  */
 import type {
   KidsChannel,
+  KidsChannelRecord,
   KidsChannelRequest,
   KidsHistoryEntry,
   KidsParentState,
@@ -84,7 +89,7 @@ function setStatus(text: string, opts: { since?: number; error?: boolean; ms?: n
 }
 
 /**
- * The button (or the tick box's line) that was just pressed: the change it starts marks it as
+ * The button (or the switch's line) that was just pressed: the change it starts marks it as
  * waiting. Noted in the capture phase, so it is known before the control's own handler runs, and
  * forgotten right after, so a change nobody pressed for marks nothing.
  */
@@ -147,6 +152,8 @@ function ago(at: number): string {
   return `${Math.round(h / 24)} days ago`;
 }
 
+const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -163,30 +170,95 @@ function button(text: string, cls: string, onClick: () => void): HTMLButtonEleme
 
 function empty(parent: HTMLElement, text: string): void {
   parent.textContent = '';
-  parent.appendChild(node('span', 'par-empty', text));
+  parent.appendChild(node('p', 'par-empty', text));
 }
 
-/** A removable chip. */
-function chip(label: string, detail: string | undefined, title: string, onRemove?: () => void): HTMLElement {
-  const c = node('span', onRemove ? 'par-chip' : 'par-chip plain');
-  const s = node('span', undefined, label);
-  if (detail) {
-    s.appendChild(document.createTextNode(' '));
-    s.appendChild(node('small', undefined, detail));
-  }
-  c.appendChild(s);
-  if (onRemove) {
-    const x = node('button', undefined, '×');
-    x.type = 'button';
-    x.title = title;
-    x.setAttribute('aria-label', `${title}: ${label}`);
-    x.addEventListener('click', onRemove);
-    c.appendChild(x);
-  }
+/** A removable chip (a word). */
+function chip(label: string, title: string, onRemove: () => void): HTMLElement {
+  const c = node('span', 'par-chip');
+  c.appendChild(node('span', undefined, label));
+  const x = node('button', undefined, '×');
+  x.type = 'button';
+  x.title = title;
+  x.setAttribute('aria-label', `${title}: ${label}`);
+  x.addEventListener('click', onRemove);
+  c.appendChild(x);
   return c;
 }
 
-// ---------------------------------------------------------------- the state, drawn
+/** A row of a list: a name, a line under it, and its buttons. */
+function row(title: string, detail: string, buttons: HTMLElement[]): HTMLElement {
+  const r = node('div', 'par-row');
+  const text = node('div', 'par-row-text');
+  text.appendChild(node('b', undefined, title));
+  if (detail) text.appendChild(node('small', undefined, detail));
+  r.appendChild(text);
+  if (buttons.length) {
+    const acts = node('div', 'par-row-acts');
+    for (const b of buttons) acts.appendChild(b);
+    r.appendChild(acts);
+  }
+  return r;
+}
+
+// ---------------------------------------------------------------- the sections
+
+type Tab = 'home' | 'rules' | 'channels' | 'videos' | 'watched';
+const TITLES: Record<Tab, string> = { home: 'Parental controls', rules: 'Rules', channels: 'Channels', videos: 'Videos', watched: 'Watched' };
+/** The lists inside a section; the first is the one shown when the address names none */
+const SEGMENTS: { channels: string[]; videos: string[] } = { channels: ['approved', 'blocked', 'checked'], videos: ['blocked', 'approved', 'failed', 'waiting'] };
+
+let tab: Tab = 'home';
+const seg = { channels: 'approved', videos: 'blocked' };
+
+function readAddress(): void {
+  const parts = location.hash.replace(/^#/, '').split('/');
+  tab = parts[0] in TITLES ? (parts[0] as Tab) : 'home';
+  if ((tab === 'channels' || tab === 'videos') && parts[1] && SEGMENTS[tab].includes(parts[1])) seg[tab] = parts[1];
+}
+
+function showSection(toTop: boolean): void {
+  for (const v of document.querySelectorAll<HTMLElement>('.par-view')) v.classList.toggle('hidden', v.dataset.view !== tab);
+  for (const a of document.querySelectorAll<HTMLAnchorElement>('#tabs a')) {
+    const on = a.dataset.tab === tab;
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  $('pageTitle').textContent = TITLES[tab];
+  document.title = tab === 'home' ? 'StreamAnywhere – Parental controls' : `${TITLES[tab]} – Parental controls`;
+  if (toTop) window.scrollTo(0, 0);
+  closeSheet();
+  drawnKey = '';
+  if (state) draw(state);
+}
+
+window.addEventListener('hashchange', () => {
+  readAddress();
+  showSection(true);
+});
+
+/** The pills that pick a list inside a section. The choice goes into the address without a new history entry. */
+function segments(target: HTMLElement, section: 'channels' | 'videos', items: { key: string; label: string; n: number; alert?: boolean }[]): void {
+  target.textContent = '';
+  for (const it of items) {
+    const b = node('button', `par-seg${seg[section] === it.key ? ' on' : ''}${it.alert && it.n ? ' alert' : ''}`, it.label);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(seg[section] === it.key));
+    b.appendChild(node('small', undefined, String(it.n)));
+    b.addEventListener('click', () => {
+      seg[section] = it.key;
+      history.replaceState(null, '', `#${section}/${it.key}`);
+      showAllReview = false;
+      drawnKey = '';
+      if (state) draw(state);
+    });
+    target.appendChild(b);
+  }
+}
+
+// ---------------------------------------------------------------- changes
 
 let state: KidsParentState | undefined;
 let drawnKey = '';
@@ -203,14 +275,14 @@ function sameChannel(a: { id?: string; handle?: string }, b: { id?: string; hand
   return !!a.handle && !!b.handle && a.handle.toLowerCase() === b.handle.toLowerCase();
 }
 
-/** Which list a video's channel is on, as the rules stand. */
-function channelState(v: KidsVideo): 'approved' | 'blocked' | undefined {
-  if (!state || (!v.channelId && !v.handle)) return undefined;
-  const ch = { id: v.channelId, handle: v.handle };
+/** Which list a channel is on, as the rules stand. */
+function listOf(ch: { id?: string; handle?: string }): 'approved' | 'blocked' | undefined {
+  if (!state || (!ch.id && !ch.handle)) return undefined;
   if (state.rules.blockedChannels.some((c) => sameChannel(c, ch))) return 'blocked';
   if (state.rules.approvedChannels.some((c) => sameChannel(c, ch))) return 'approved';
   return undefined;
 }
+const channelState = (v: KidsVideo): 'approved' | 'blocked' | undefined => listOf({ id: v.channelId, handle: v.handle });
 
 /** A channel change. The line that confirms it is read from the saved state, not assumed. */
 const channelDo = (req: KidsChannelRequest, label: string): Promise<boolean> =>
@@ -229,7 +301,7 @@ const channelDo = (req: KidsChannelRequest, label: string): Promise<boolean> =>
         const c = on(s.rules.blockedChannels);
         return c ? `${name(c)} is blocked: its videos are never shown` : 'The channel was not saved';
       }
-      return `${name(undefined)} is off the list`;
+      return `${name(undefined)} is on neither list now`;
     },
   ).then((s) => {
     if (s) draw(s);
@@ -237,28 +309,96 @@ const channelDo = (req: KidsChannelRequest, label: string): Promise<boolean> =>
   });
 
 async function videoDo(action: KidsVideoRequest['action'], ref: string, label: string): Promise<(KidsVideoResponse & { state: KidsParentState }) | undefined> {
-  const res = await change(label, () => call<KidsVideoResponse & { state: KidsParentState }>('POST', '/api/parent/kids/video', { action, ref }));
+  const done = (res: KidsVideoResponse): string => {
+    if (action === 'approve') return 'Approved: this video is always shown';
+    if (action === 'block') return 'Blocked: this video is never shown';
+    if (action === 'clear') return 'Your decision is forgotten: the rules decide again';
+    const v = res.verdict;
+    return v ? `The AI: ${v.verdict === 'block' ? 'blocked' : v.skips?.length ? 'allowed with parts skipped' : 'allowed'}. ${v.reason}` : res.note || 'No verdict';
+  };
+  const res = await change(label, () => call<KidsVideoResponse & { state: KidsParentState }>('POST', '/api/parent/kids/video', { action, ref }), done);
   if (res) draw(res.state);
   return res;
 }
 
-function channelChips(list: KidsChannel[], target: HTMLElement, none: string): void {
-  if (!list.length) return empty(target, none);
-  target.textContent = '';
-  for (const c of list) {
-    target.appendChild(
-      chip(c.name, [c.handle ? `@${c.handle}` : '', c.from === 'kids' ? 'blocked on the kids screen' : ''].filter(Boolean).join(' · ') || undefined, 'Remove', () =>
-        void channelDo({ action: 'remove', channel: { id: c.id, handle: c.handle, name: c.name } }, `Removing ${c.name}`),
-      ),
-    );
-  }
+// ---------------------------------------------------------------- everything about one video (the sheet)
+
+interface Act {
+  label: string;
+  note: string;
+  danger?: boolean;
+  run?: () => Promise<unknown>;
+  href?: string;
 }
 
-function wordChips(list: string[], target: HTMLElement, none: string, key: 'blockedWords' | 'searches'): void {
-  if (!list.length) return empty(target, none);
-  target.textContent = '';
-  for (const w of list) target.appendChild(chip(w, undefined, 'Remove', () => void saveRules({ [key]: list.filter((x) => x !== w) } as KidsRulesPatch)));
+const sheetEl = $('sheet');
+
+function closeSheet(): void {
+  sheetEl.classList.add('hidden');
+  sheetEl.classList.remove('working');
+  document.body.classList.remove('sheet-open');
 }
+
+function openSheet(title: string, sub: string, acts: Act[]): void {
+  $('sheetTitle').textContent = title;
+  $('sheetSub').textContent = sub;
+  const box = $('sheetActs');
+  box.textContent = '';
+  for (const a of acts) {
+    const el = a.href ? node('a', 'par-act') : node('button', `par-act${a.danger ? ' danger' : ''}`);
+    el.appendChild(node('b', undefined, a.label));
+    el.appendChild(node('small', undefined, a.note));
+    if (el instanceof HTMLAnchorElement) {
+      el.href = a.href!;
+      el.target = '_blank';
+      el.rel = 'noopener';
+    } else {
+      el.type = 'button';
+      el.addEventListener('click', () => {
+        if (!a.run) return;
+        // the pressed line spins, the others wait; the sheet leaves when the answer is in
+        sheetEl.classList.add('working');
+        void a.run().then(closeSheet, closeSheet);
+      });
+    }
+    box.appendChild(el);
+  }
+  sheetEl.classList.remove('hidden', 'working');
+  document.body.classList.add('sheet-open');
+  $('sheetClose').focus();
+}
+
+$('sheetClose').addEventListener('click', closeSheet);
+sheetEl.addEventListener('click', (e) => {
+  // a tap beside the sheet closes it (not while one of its actions runs)
+  if (e.target === sheetEl && !sheetEl.classList.contains('working')) closeSheet();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !sheetEl.classList.contains('hidden') && !sheetEl.classList.contains('working')) closeSheet();
+});
+
+/** What can be done with a video and its channel, each with a line that says what it means. */
+function videoActs(v: KidsVideo, verdict?: KidsVerdict): Act[] {
+  const acts: Act[] = [];
+  const byParent = verdict?.by === 'parent';
+  if (!(byParent && verdict?.verdict === 'allow')) acts.push({ label: 'Approve this video', note: 'Always shown, whatever the rules and the AI say.', run: () => videoDo('approve', v.id, 'Approving the video') });
+  if (!(byParent && verdict?.verdict === 'block')) acts.push({ label: 'Block this video', note: 'Never shown.', danger: true, run: () => videoDo('block', v.id, 'Blocking the video') });
+  if (byParent) acts.push({ label: 'Undo my decision', note: 'The rules and the AI decide about this video again.', run: () => videoDo('clear', v.id, 'Forgetting your decision') });
+  if (state?.ai.configured) acts.push({ label: 'Check with the AI now', note: 'It reads the captions or watches the video. This can take a minute.', run: () => videoDo('screen', v.id, 'The AI is checking the video') });
+  if (v.channelId || v.handle) {
+    const ch = { id: v.channelId, handle: v.handle, name: v.channel };
+    const name = v.channel || 'the channel';
+    const on = channelState(v);
+    if (on !== 'approved') acts.push({ label: `Approve ${name}`, note: 'All videos of this channel are shown without a check.', run: () => channelDo({ action: 'approve', channel: ch }, `Approving ${name}`) });
+    if (on === 'approved') acts.push({ label: `Remove the approval of ${name}`, note: 'Its videos go back under the rules.', run: () => channelDo({ action: 'remove', channel: ch }, `Taking ${name} off the approved channels`) });
+    if (on !== 'blocked') acts.push({ label: `Block ${name}`, note: 'No video of this channel is ever shown.', danger: true, run: () => channelDo({ action: 'block', channel: ch }, `Blocking ${name}`) });
+    if (on === 'blocked') acts.push({ label: `Unblock ${name}`, note: 'Its videos go back under the rules.', run: () => channelDo({ action: 'remove', channel: ch }, `Unblocking ${name}`) });
+  }
+  acts.push({ label: 'Open on YouTube', note: 'Watch it yourself, in a new tab.', href: `https://www.youtube.com/watch?v=${v.id}` });
+  return acts;
+}
+
+// ---------------------------------------------------------------- videos, drawn
 
 function skipsList(skips: KidsSkip[] | undefined): HTMLElement | undefined {
   if (!skips?.length) return undefined;
@@ -272,86 +412,71 @@ const DECIDED_BY: Record<string, string> = { parent: 'you', whitelist: 'approved
 function verdictLine(v: KidsVerdict): HTMLElement {
   const p = node('p', 'par-video-why');
   const skipping = v.verdict === 'allow' && !!v.skips?.length;
-  const badge = node('span', `par-badge ${v.verdict === 'block' ? 'block' : skipping ? 'skip' : 'allow'}`, v.verdict === 'block' ? 'Blocked' : skipping ? 'Parts skipped' : 'Allowed');
-  p.appendChild(badge);
+  p.appendChild(node('span', `par-badge ${v.verdict === 'block' ? 'block' : skipping ? 'skip' : 'allow'}`, v.verdict === 'block' ? 'Blocked' : skipping ? 'Parts skipped' : 'Allowed'));
   const how = v.by === 'ai' && v.method ? (v.method === 'video' ? ', watched the video' : ', read the captions') : '';
   p.appendChild(document.createTextNode(`${v.reason} (${DECIDED_BY[v.by] || v.by}${how}, ${ago(v.at)})`));
   return p;
 }
 
-function videoRow(v: KidsVideo, extra: (body: HTMLElement) => void): HTMLElement {
-  const row = node('div', 'par-video');
+/**
+ * A video's row: its picture, title, channel (with the list the channel is on), whatever `extra`
+ * adds, then the two decisions a parent takes most (approve, block) and "More" for the rest.
+ */
+function videoRow(v: KidsVideo, extra: (body: HTMLElement) => void, verdict?: KidsVerdict): HTMLElement {
+  const r = node('div', 'par-video');
   const img = node('img');
   img.alt = '';
   img.loading = 'lazy';
   img.src = v.cover || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`;
-  row.appendChild(img);
+  r.appendChild(img);
   const body = node('div', 'par-video-body');
-  const a = node('a', 'par-video-title', v.title);
-  a.href = `https://www.youtube.com/watch?v=${v.id}`;
-  a.target = '_blank';
-  a.rel = 'noopener';
-  body.appendChild(a);
+  body.appendChild(node('div', 'par-video-title', v.title));
   const by = node('div', 'par-video-by', [v.channel, v.duration ? clock(v.duration) : ''].filter(Boolean).join(' · '));
   const chState = channelState(v);
   if (chState) by.appendChild(node('span', `par-badge ${chState === 'approved' ? 'allow' : 'block'} channel`, chState === 'approved' ? 'Channel approved' : 'Channel blocked'));
   body.appendChild(by);
   extra(body);
-  row.appendChild(body);
-  return row;
-}
-
-/** The buttons under a video: the parent's own decision, the AI again, and its channel. */
-function videoActions(v: KidsVideo, verdict?: KidsVerdict): HTMLElement {
   const box = node('div', 'par-video-actions');
   const byParent = verdict?.by === 'parent';
   if (!(byParent && verdict?.verdict === 'allow')) box.appendChild(button('Approve', '', () => void videoDo('approve', v.id, 'Approving the video')));
   if (!(byParent && verdict?.verdict === 'block')) box.appendChild(button('Block', 'danger', () => void videoDo('block', v.id, 'Blocking the video')));
-  if (byParent) box.appendChild(button('Undo my decision', 'ghost', () => void videoDo('clear', v.id, 'Forgetting your decision')));
-  if (state?.ai.configured) {
-    box.appendChild(
-      button('Check with AI', 'ghost', () => {
-        void videoDo('screen', v.id, 'The AI is checking the video').then((res) => {
-          if (res) setStatus(res.verdict ? `The AI: ${res.verdict.verdict === 'block' ? 'blocked' : res.verdict.skips?.length ? 'allowed with parts skipped' : 'allowed'}. ${res.verdict.reason}` : res.note || 'No verdict', { ms: 9000 });
-        });
-      }),
-    );
-  }
-  if (v.channelId || v.handle) {
-    // what can still be done with the channel: the list it is on already is not offered again
-    const ch = { id: v.channelId, handle: v.handle, name: v.channel };
-    const name = v.channel || 'the channel';
-    const on = channelState(v);
-    if (on !== 'approved') box.appendChild(button('Approve channel', 'ghost', () => void channelDo({ action: 'approve', channel: ch }, `Approving ${name}`)));
-    if (on === 'approved') box.appendChild(button('Remove channel approval', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Taking ${name} off the approved channels`)));
-    if (on !== 'blocked') box.appendChild(button('Block channel', 'ghost', () => void channelDo({ action: 'block', channel: ch }, `Blocking ${name}`)));
-    if (on === 'blocked') box.appendChild(button('Unblock channel', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Unblocking ${name}`)));
-  }
-  return box;
+  if (byParent) box.appendChild(button('Undo', 'ghost', () => void videoDo('clear', v.id, 'Forgetting your decision')));
+  box.appendChild(button('More', 'ghost', () => openSheet(v.title, [v.channel, v.duration ? clock(v.duration) : ''].filter(Boolean).join(' · '), videoActs(v, verdict))));
+  r.appendChild(body);
+  // the buttons get the row's whole width (under the picture too): three fit side by side on a phone
+  r.appendChild(box);
+  return r;
 }
 
 function reviewRow(e: KidsReviewEntry): HTMLElement {
-  return videoRow(e.video, (body) => {
-    body.appendChild(verdictLine(e));
-    const skips = e.verdict === 'allow' ? skipsList(e.skips) : undefined;
-    if (skips) body.appendChild(skips);
-    body.appendChild(videoActions(e.video, e));
-  });
+  return videoRow(
+    e.video,
+    (body) => {
+      body.appendChild(verdictLine(e));
+      const skips = e.verdict === 'allow' ? skipsList(e.skips) : undefined;
+      if (skips) body.appendChild(skips);
+    },
+    e,
+  );
 }
 
 function historyRow(h: KidsHistoryEntry): HTMLElement {
-  return videoRow(h.video, (body) => {
-    body.appendChild(node('p', 'par-video-why', `Watched ${clock(h.seconds)}${h.plays > 1 ? `, ${h.plays} times` : ''} · ${ago(h.at)}`));
-    body.appendChild(videoActions(h.video));
-  });
+  // the parent's own decision about a watched video, if there is one, decides which buttons its row has
+  const mine = state?.review.find((e) => e.id === h.video.id && e.by === 'parent');
+  return videoRow(h.video, (body) => body.appendChild(node('p', 'par-video-why', `Watched ${clock(h.seconds)}${h.plays > 1 ? `, ${h.plays} times` : ''} · ${ago(h.at)}`)), mine);
 }
+
+/** A blocked video, or one with parts skipped. A video the parent approved is neither: it has its own list. */
+const blockedOrShortened = (e: KidsReviewEntry): boolean => e.verdict === 'block' || !!e.skips?.length;
+
+// ---------------------------------------------------------------- the state, drawn
 
 function aiText(s: KidsParentState): string {
   const ai = s.ai;
-  if (!ai.configured) return 'The AI is not set up on this server (GEMINI_API_KEY is missing). Approved channels, blocked channels and blocked words work without it; nothing else is shown.';
+  if (!ai.configured) return 'The AI is not set up on this server (GEMINI_API_KEY is missing). Approved channels, blocked channels, blocked words and YouTube Kids work without it; nothing else is shown.';
   const parts = [`Google Gemini (${ai.model || ai.models[0] || 'no model'}) is set up.`];
-  parts.push(`Today: ${ai.requestsToday} request${ai.requestsToday === 1 ? '' : 's'}, ${Math.round(ai.videoMinutesToday)} of ${ai.videoMinutesLimit} minutes of video watched.`);
-  if (s.loading) parts.push(`Reading ${s.loading} list${s.loading === 1 ? '' : 's'} of videos.`);
+  parts.push(`Today: ${count(ai.requestsToday, 'request')}, ${Math.round(ai.videoMinutesToday)} of ${ai.videoMinutesLimit} minutes of video watched.`);
+  if (s.loading) parts.push(`Reading ${count(s.loading, 'list')} of videos.`);
   if (ai.running) parts.push(`Checking now; ${ai.waiting} waiting.`);
   else if (ai.waiting) parts.push(`${ai.waiting} waiting.`);
   if (ai.pausedUntil) parts.push(`Paused until ${new Date(ai.pausedUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}: ${ai.pauseReason || "Google's limit was reached"}.`);
@@ -369,17 +494,26 @@ function setIfIdle(input: HTMLInputElement, value: string): void {
   if (document.activeElement !== input) input.value = value;
 }
 
-function draw(s: KidsParentState): void {
-  state = s;
+function drawOverview(s: KidsParentState, blocked: KidsReviewEntry[]): void {
   const r = s.rules;
-  // the controls always follow the server (they are not rebuilt, so typing is never lost)
-  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) radio.checked = radio.value === r.mode;
-  setIfIdle($<HTMLInputElement>('ageInput'), r.childAge ? String(r.childAge) : '');
-  setIfIdle($<HTMLInputElement>('maxInput'), r.maxMinutes ? String(r.maxMinutes) : '');
-  $<HTMLInputElement>('baselineBox').checked = r.baseline;
-  $<HTMLInputElement>('searchBox').checked = r.allowSearch;
-  $<HTMLInputElement>('ytKidsBox').checked = r.youtubeKids;
-  $<HTMLInputElement>('trustBox').checked = r.earnTrust;
+  const shown = [r.mode === 'approved' ? 'Approved channels only' : 'Approved channels, plus screened videos'];
+  if (r.youtubeKids) shown.push('everything in YouTube Kids');
+  shown.push(r.allowSearch ? 'the child may search' : 'no search');
+  $('sumRules').textContent = shown.join(' · ');
+  $('sumChannels').textContent = `${r.approvedChannels.length} approved · ${r.blockedChannels.length} blocked`;
+
+  const videos: string[] = [];
+  if (s.failed.length) videos.push(`${s.failed.length} could not be checked`);
+  if (blocked.length) videos.push(`${blocked.length} blocked or shortened`);
+  if (s.waiting.length) videos.push(`${s.waiting.length} waiting for the AI`);
+  const sumVideos = $('sumVideos');
+  sumVideos.textContent = videos.join(' · ') || 'Nothing blocked, nothing waiting';
+  sumVideos.classList.toggle('par-warn', s.failed.length > 0);
+  // the line leads to what needs the parent first
+  $<HTMLAnchorElement>('sumVideosLink').href = s.failed.length ? '#videos/failed' : '#videos/blocked';
+
+  const last = s.history[0];
+  $('sumWatched').textContent = last ? `${count(s.history.length, 'video')} · last: ${last.video.title}, ${ago(last.at)}` : 'Nothing has been watched yet';
 
   const signin = $('signinText');
   signin.classList.toggle('par-warn', !s.sitePassword || !s.passwordSet);
@@ -393,18 +527,17 @@ function draw(s: KidsParentState): void {
   $<HTMLInputElement>('pwInput').placeholder = s.passwordSet ? 'A new kids password' : 'Kids password';
   $('aiText').textContent = aiText(s);
   $('aiText').classList.toggle('par-warn', !s.ai.configured || !!s.ai.pausedUntil);
+}
 
-  // the lists are rebuilt only when they changed (a redraw would take a button from under a finger)
-  const key = JSON.stringify([r, s.review, s.waiting, s.failed, s.history, s.channels, showAllReview, s.ai.configured]);
-  if (key === drawnKey) return;
-  drawnKey = key;
-
-  $('approvedCount').textContent = r.approvedChannels.length ? `(${r.approvedChannels.length})` : '';
-  $('blockedCount').textContent = r.blockedChannels.length ? `(${r.blockedChannels.length})` : '';
-  channelChips(r.approvedChannels, $('approvedList'), r.youtubeKids ? 'None yet. The kids screen shows YouTube Kids.' : 'None yet. With no approved channel and no search words, the kids screen is empty.');
-  channelChips(r.blockedChannels, $('blockedList'), 'None.');
-  wordChips(r.blockedWords, $('wordList'), 'None.', 'blockedWords');
-  wordChips(r.searches, $('searchList'), 'None.', 'searches');
+function drawRules(s: KidsParentState): void {
+  const r = s.rules;
+  const words = (list: string[], target: HTMLElement, key: 'blockedWords' | 'searches'): void => {
+    if (!list.length) return empty(target, 'None.');
+    target.textContent = '';
+    for (const w of list) target.appendChild(chip(w, 'Remove', () => void saveRules({ [key]: list.filter((x) => x !== w) } as KidsRulesPatch, 'Removed')));
+  };
+  words(r.blockedWords, $('wordList'), 'blockedWords');
+  words(r.searches, $('searchList'), 'searches');
   $('searchCard').classList.toggle('hidden', r.mode !== 'screened' && !r.searches.length);
 
   const topics = $('topicList');
@@ -413,52 +546,126 @@ function draw(s: KidsParentState): void {
   for (const t of r.topics) {
     const li = node('li');
     li.appendChild(node('span', undefined, t));
-    li.appendChild(button('Remove', 'ghost', () => void saveRules({ topics: r.topics.filter((x) => x !== t) })));
+    li.appendChild(button('Remove', 'ghost', () => void saveRules({ topics: r.topics.filter((x) => x !== t) }, 'Removed')));
     topics.appendChild(li);
   }
+}
 
-  const review = $('reviewList');
-  const REVIEW_FIRST = 20;
-  $('reviewCount').textContent = s.review.length ? `(${s.review.length})` : '';
-  if (!s.review.length) empty(review, 'Nothing has been blocked or shortened yet.');
-  else {
-    review.textContent = '';
-    for (const e of showAllReview ? s.review : s.review.slice(0, REVIEW_FIRST)) review.appendChild(reviewRow(e));
+function channelRow(c: KidsChannel, on: 'approved' | 'blocked'): HTMLElement {
+  const ch = { id: c.id, handle: c.handle, name: c.name };
+  const detail = [c.handle ? `@${c.handle}` : '', c.from === 'kids' ? 'blocked on the kids screen' : '', `added ${ago(c.addedAt)}`].filter(Boolean).join(' · ');
+  return row(
+    c.name,
+    detail,
+    on === 'approved'
+      ? [button('Remove', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Taking ${c.name} off the approved channels`)), button('Block', 'danger', () => void channelDo({ action: 'block', channel: ch }, `Blocking ${c.name}`))]
+      : [button('Unblock', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Unblocking ${c.name}`)), button('Approve', '', () => void channelDo({ action: 'approve', channel: ch }, `Approving ${c.name}`))],
+  );
+}
+
+function recordRow(c: KidsChannelRecord): HTMLElement {
+  const ch = { id: c.id, handle: c.handle, name: c.name };
+  const on = listOf(ch);
+  const record = c.trusted ? 'trusted' : `${c.clean} fine in a row${c.flagged ? `, ${c.flagged} flagged` : ''}`;
+  const detail = [record, on === 'approved' ? 'approved' : on === 'blocked' ? 'blocked' : ''].filter(Boolean).join(' · ');
+  const buttons: HTMLElement[] = [];
+  if (c.id || c.handle) {
+    if (on !== 'approved') buttons.push(button('Approve', '', () => void channelDo({ action: 'approve', channel: ch }, `Approving ${c.name}`)));
+    if (on !== 'blocked') buttons.push(button('Block', 'danger', () => void channelDo({ action: 'block', channel: ch }, `Blocking ${c.name}`)));
   }
-  $('reviewMore').classList.toggle('hidden', showAllReview || s.review.length <= REVIEW_FIRST);
+  return row(c.name, detail, buttons);
+}
 
-  $('failedCard').classList.toggle('hidden', !s.failed.length);
-  $('failedCount').textContent = `(${s.failed.length})`;
-  const failed = $('failedList');
-  failed.textContent = '';
-  for (const f of s.failed) {
-    failed.appendChild(
-      videoRow(f.video, (body) => {
-        body.appendChild(node('p', 'par-video-why', `${f.error} (${ago(f.at)})`));
-        body.appendChild(videoActions(f.video));
-      }),
-    );
+function drawChannels(s: KidsParentState): void {
+  const r = s.rules;
+  segments($('channelSegs'), 'channels', [
+    { key: 'approved', label: 'Approved', n: r.approvedChannels.length },
+    { key: 'blocked', label: 'Blocked', n: r.blockedChannels.length },
+    { key: 'checked', label: 'Checked by the AI', n: s.channels.length },
+  ]);
+  const list = $('channelList');
+  list.textContent = '';
+  // the newest first: the channel just added is at the top
+  if (seg.channels === 'approved') {
+    if (!r.approvedChannels.length) empty(list, r.youtubeKids ? 'None yet. The kids screen shows YouTube Kids.' : 'None yet. With no approved channel and no search words, the kids screen is empty.');
+    for (const c of [...r.approvedChannels].reverse()) list.appendChild(channelRow(c, 'approved'));
+  } else if (seg.channels === 'blocked') {
+    if (!r.blockedChannels.length) empty(list, 'No channel is blocked.');
+    for (const c of [...r.blockedChannels].reverse()) list.appendChild(channelRow(c, 'blocked'));
+  } else {
+    if (!s.channels.length) empty(list, 'The AI has not checked a video yet. Channels appear here with how their videos did.');
+    for (const c of s.channels) list.appendChild(recordRow(c));
   }
+}
 
-  $('waitingCard').classList.toggle('hidden', !s.waiting.length);
-  $('waitingCount').textContent = `(${s.waiting.length})`;
-  const waiting = $('waitingList');
-  waiting.textContent = '';
-  for (const v of s.waiting.slice(0, 12)) waiting.appendChild(videoRow(v, (body) => body.appendChild(videoActions(v))));
-  if (s.waiting.length > 12) waiting.appendChild(node('p', 'par-empty', `…and ${s.waiting.length - 12} more.`));
+const REVIEW_FIRST = 20;
 
+function drawVideos(s: KidsParentState, blocked: KidsReviewEntry[], approved: KidsReviewEntry[]): void {
+  segments($('videoSegs'), 'videos', [
+    { key: 'blocked', label: 'Blocked or shortened', n: blocked.length },
+    { key: 'approved', label: 'Approved by you', n: approved.length },
+    { key: 'failed', label: 'Could not be checked', n: s.failed.length, alert: true },
+    { key: 'waiting', label: 'Waiting for the AI', n: s.waiting.length },
+  ]);
+  const list = $('videoList');
+  const note = $('videoSegNote');
+  const more = $('reviewMore');
+  list.textContent = '';
+  more.classList.add('hidden');
+  if (seg.videos === 'blocked') {
+    note.textContent = 'Newest first. Your own "Approve" or "Block" of one video overrules everything else.';
+    if (!blocked.length) empty(list, 'Nothing has been blocked or shortened yet.');
+    for (const e of showAllReview ? blocked : blocked.slice(0, REVIEW_FIRST)) list.appendChild(reviewRow(e));
+    more.classList.toggle('hidden', showAllReview || blocked.length <= REVIEW_FIRST);
+  } else if (seg.videos === 'approved') {
+    note.textContent = 'Single videos you approved yourself. They are shown whatever the rules say; "Undo" hands them back to the rules.';
+    if (!approved.length) empty(list, 'You have not approved a single video yet.');
+    for (const e of approved) list.appendChild(reviewRow(e));
+  } else if (seg.videos === 'failed') {
+    note.textContent = 'Hidden from the kids screen until you approve them or the AI manages to check them.';
+    if (!s.failed.length) empty(list, 'Every video could be checked.');
+    for (const f of s.failed) list.appendChild(videoRow(f.video, (body) => body.appendChild(node('p', 'par-video-why', `${f.error} (${ago(f.at)})`))));
+  } else {
+    note.textContent = 'Found, not checked yet, and hidden until then.';
+    if (!s.waiting.length) empty(list, 'Nothing is waiting.');
+    for (const v of s.waiting.slice(0, 30)) list.appendChild(videoRow(v, () => undefined));
+    if (s.waiting.length > 30) list.appendChild(node('p', 'par-empty', `…and ${s.waiting.length - 30} more.`));
+  }
+}
+
+function draw(s: KidsParentState): void {
+  state = s;
+  const r = s.rules;
+  // the controls always follow the server (they are not rebuilt, so typing is never lost)
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) {
+    radio.checked = radio.value === r.mode;
+    radio.closest('label')?.classList.toggle('on', radio.checked);
+  }
+  setIfIdle($<HTMLInputElement>('ageInput'), r.childAge ? String(r.childAge) : '');
+  setIfIdle($<HTMLInputElement>('maxInput'), r.maxMinutes ? String(r.maxMinutes) : '');
+  $<HTMLInputElement>('baselineBox').checked = r.baseline;
+  $<HTMLInputElement>('searchBox').checked = r.allowSearch;
+  $<HTMLInputElement>('ytKidsBox').checked = r.youtubeKids;
+  $<HTMLInputElement>('trustBox').checked = r.earnTrust;
+
+  const blocked = s.review.filter(blockedOrShortened);
+  const approved = s.review.filter((e) => !blockedOrShortened(e));
+  drawOverview(s, blocked);
+  // a red dot on "Videos" while some could not be checked: those stay hidden until a parent decides
+  $('videosDot').classList.toggle('hidden', !s.failed.length);
+
+  // the lists are rebuilt only when they changed (a redraw would take a button from under a finger)
+  const key = JSON.stringify([tab, seg, r, s.review, s.waiting, s.failed, s.history, s.channels, showAllReview, s.ai.configured]);
+  if (key === drawnKey) return;
+  drawnKey = key;
+
+  drawRules(s);
+  drawChannels(s);
+  drawVideos(s, blocked, approved);
   const history = $('historyList');
-  $('historyCount').textContent = s.history.length ? `(${s.history.length})` : '';
+  history.textContent = '';
   if (!s.history.length) empty(history, 'Nothing has been watched yet.');
-  else {
-    history.textContent = '';
-    for (const h of s.history.slice(0, 30)) history.appendChild(historyRow(h));
-  }
-
-  $('trustCard').classList.toggle('hidden', !s.channels.length);
-  const trust = $('trustList');
-  trust.textContent = '';
-  for (const c of s.channels) trust.appendChild(chip(c.name, c.trusted ? 'trusted' : `${c.clean} fine in a row${c.flagged ? `, ${c.flagged} flagged` : ''}`, ''));
+  for (const h of s.history.slice(0, 60)) history.appendChild(historyRow(h));
 }
 
 // ---------------------------------------------------------------- the controls
@@ -498,7 +705,7 @@ function addForm(formId: string, inputId: string, key: 'blockedWords' | 'topics'
       return;
     }
     input.value = '';
-    void saveRules({ [key]: [...list, text] } as KidsRulesPatch);
+    void saveRules({ [key]: [...list, text] } as KidsRulesPatch, 'Added');
   });
 }
 addForm('wordForm', 'wordInput', 'blockedWords');
@@ -518,7 +725,13 @@ $('channelForm').addEventListener('submit', (e) => {
   if (!ref) return;
   const action = submitAction(e as SubmitEvent, 'approve') === 'block' ? 'block' : 'approve';
   void channelDo({ action, ref }, action === 'block' ? 'Looking the channel up to block it' : 'Looking the channel up to approve it').then((ok) => {
-    if (ok) input.value = '';
+    if (!ok) return;
+    input.value = '';
+    // the list the channel went on is the one on screen now
+    seg.channels = action === 'block' ? 'blocked' : 'approved';
+    history.replaceState(null, '', `#channels/${seg.channels}`);
+    drawnKey = '';
+    if (state) draw(state);
   });
 });
 
@@ -526,21 +739,24 @@ $('videoForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const ref = $<HTMLInputElement>('videoInput').value.trim();
   if (!ref) return;
-  const a = submitAction(e as SubmitEvent, 'screen');
-  const action: KidsVideoRequest['action'] = a === 'approve' || a === 'block' ? a : 'screen';
+  const a = submitAction(e as SubmitEvent, 'approve');
+  const action: KidsVideoRequest['action'] = a === 'screen' || a === 'block' ? a : 'approve';
   const out = $('videoResult');
   void videoDo(action, ref, action === 'screen' ? 'The AI is checking the video (a video without captions is watched, which takes longer)' : 'Saving your decision').then((res) => {
     out.textContent = '';
     if (!res) return;
     out.appendChild(
-      videoRow(res.video, (body) => {
-        if (res.verdict) {
-          body.appendChild(verdictLine(res.verdict));
-          const skips = res.verdict.verdict === 'allow' ? skipsList(res.verdict.skips) : undefined;
-          if (skips) body.appendChild(skips);
-        } else body.appendChild(node('p', 'par-video-why', res.note || 'No verdict.'));
-        body.appendChild(videoActions(res.video, res.verdict));
-      }),
+      videoRow(
+        res.video,
+        (body) => {
+          if (res.verdict) {
+            body.appendChild(verdictLine(res.verdict));
+            const skips = res.verdict.verdict === 'allow' ? skipsList(res.verdict.skips) : undefined;
+            if (skips) body.appendChild(skips);
+          } else body.appendChild(node('p', 'par-video-why', res.note || 'No verdict.'));
+        },
+        res.verdict,
+      ),
     );
   });
 });
@@ -601,4 +817,6 @@ async function refresh(first = false): Promise<void> {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void refresh();
 });
+readAddress();
+showSection(false);
 void refresh(true);
