@@ -345,7 +345,22 @@ async function kidsAuthChecks(check: Check): Promise<void> {
         check("with the YouTube Kids switch on, the child's search asks YouTube Kids for the child's age group and shows the results at once", found.statusCode === 200 && asked.join() === 'search PRESCHOOL volcano' && body.waiting === 0 && body.items.map((v) => v.id).join() === 'ykfound0001', { asked, body });
         const play = await app.inject({ method: 'POST', url: '/api/kids/play', headers: { cookie: kid, 'content-type': 'application/json' }, payload: JSON.stringify({ id: 'ykfound0002' }) });
         check('...a result with a blocked word is not shown and cannot be played', play.statusCode === 403, play.body);
+
+        // "Block channel" on the kids screen itself
+        const post = (url: string, body: unknown) => app.inject({ method: 'POST', url, headers: { cookie: kid, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
+        const unknown = await post('/api/kids/block-channel', { id: 'neverlisted' });
+        check('a kids device cannot block the channel of a video it was never shown', unknown.statusCode === 404 && !kidsRules().blockedChannels.length, unknown.body);
+        const blocked = await post('/api/kids/block-channel', { id: 'ykfound0001' });
+        const blockedEntry = kidsRules().blockedChannels.find((c) => c.id === UC('k'));
+        check('a kids device can block the channel of a video it is shown; the list says the block came from the kids screen', blocked.statusCode === 200 && JSON.parse(blocked.body).channel === 'Learn Things' && blockedEntry?.handle === 'LearnThings' && blockedEntry.from === 'kids', { body: blocked.body, blockedEntry });
+        const after = JSON.parse((await get('/api/kids/search?q=volcano', kid)).body) as { items: unknown[] };
+        const playBlocked = await post('/api/kids/play', { id: 'ykfound0001' });
+        check("...its videos are gone at once, YouTube Kids or not, and cannot be played", after.items.length === 0 && playBlocked.statusCode === 403, { after, play: playBlocked.body });
+        check('...a kids device still cannot reach the route that would unblock it', (await post('/api/parent/kids/channel', { action: 'remove', channel: { id: UC('k') } })).statusCode === 403 && kidsRules().blockedChannels.length === 1);
+        setChannel('block', { id: UC('k'), handle: 'LearnThings', name: 'Learn Things' });
+        check("...a parent's own block of the same channel is the parent's", kidsRules().blockedChannels.length === 1 && kidsRules().blockedChannels[0].from === undefined, kidsRules().blockedChannels);
       } finally {
+        setChannel('remove', { id: UC('k') });
         setYoutubeKidsTransport(undefined);
         patchRules({ youtubeKids: false, allowSearch: false, childAge: undefined, blockedWords: [] });
       }

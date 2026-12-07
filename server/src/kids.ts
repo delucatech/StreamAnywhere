@@ -197,7 +197,7 @@ function normalChannel(c: Partial<KidsChannel> | undefined): KidsChannel | undef
   if (!id && !handle) return undefined;
   const name = String(c.name || '').replace(/\s+/g, ' ').trim().slice(0, 120) || (handle ? `@${handle}` : id!);
   const avatar = typeof c.avatar === 'string' && /^https:\/\//.test(c.avatar) ? c.avatar.slice(0, 600) : undefined;
-  return { id, handle, name, avatar, addedAt: Number(c.addedAt) || Date.now() };
+  return { id, handle, name, avatar, addedAt: Number(c.addedAt) || Date.now(), ...(c.from === 'kids' ? { from: 'kids' as const } : {}) };
 }
 
 /** Same channel: the same id, or (when one side has no id) the same handle. Names never match. */
@@ -239,6 +239,7 @@ export function setChannel(action: 'approve' | 'block' | 'remove', channel: Part
   const without = (list: KidsChannel[]): KidsChannel[] => list.filter((c) => !sameChannel(c, ch));
   // a list entry that knew only the handle learns the id (and the other way round) when the same channel comes again
   const known = [...store.rules.approvedChannels, ...store.rules.blockedChannels].find((c) => sameChannel(c, ch));
+  // `from` is this change's own: a parent who blocks a channel again makes the block theirs
   const merged: KidsChannel = { ...ch, id: ch.id || known?.id, handle: ch.handle || known?.handle, avatar: ch.avatar || known?.avatar, addedAt: Date.now() };
   store.rules = {
     ...store.rules,

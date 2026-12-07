@@ -1353,10 +1353,28 @@ Rows of large tiles: "For you" (a mix), "Watch again", one row per approved chan
 word, YouTube Kids' categories when that switch is on, "Picked for you" (single videos a parent
 approved). Everything works with a remote's arrows,
 OK and Back (Samsung's key codes for Back, Play, Pause, Rewind and Forward are handled), with touch
-and with a mouse. In the player, Left and Right move 10 s, OK pauses, Back closes; the parts to
-skip are dark on the progress bar and "Skipped a part" shows when one is jumped. At the end of a
-video the next one of its row plays. Search appears only when the parent allows it, and shows only
-allowed videos. One line at the bottom says what is being waited for.
+and with a mouse. At the end of a video the next one of its row plays. Search appears only when the
+parent allows it, and shows only allowed videos.
+
+**The player's controls** are laid out like Apple TV's player (2026-12-07): a round Back button at
+the top left; skip back 10 s, play / pause and skip forward 10 s as round frosted-glass buttons
+with pictures in the middle; at the bottom the title and the channel over a thin white time line,
+the time gone on its left and the time left on its right, and above its right end "Block channel"
+and "Next". The three groups are what a remote's Up and Down move between, Left and Right move
+inside one. With a remote or a keyboard the focused button is white, larger and lifted (`body.keys`,
+set by a key press and taken away by a tap or a click, so a finger does not leave a button white).
+With the controls away, Left and Right skip 10 s and OK pauses. The parts to skip are dark on the
+time line and "Skipped a part" shows when one is jumped.
+
+**Block channel** (on the kids screen itself): asks once more ("Block NASA?", Cancel has the
+focus), then `POST /api/kids/block-channel` puts the channel of the playing video on the blocked
+list. Its videos leave the rows at once. A kids device may do this without the parent's password
+because it can only take videos away; the Parental controls show such a channel as "blocked on the
+kids screen", and only a parent can bring it back.
+
+**Every wait shows.** A ring over the video while it is fetched or has run out of what it loaded,
+a spinner on a pressed button (Go, Block), and one line that says what is being waited for and for
+how many seconds: at the bottom of the rows, under the ring in the player.
 
 The page's script is written in old syntax (no `?.`, no `??`) and its CSS avoids newer features,
 because TV browsers are old. It still needs a browser with JavaScript modules and Media Source
@@ -1371,6 +1389,15 @@ words; one video to approve, block or have checked now; the AI's state (requests
 video today, what is waiting, a pause and its reason); and the lists: blocked and shortened videos
 with the reason and the parts, videos that could not be checked, videos waiting, what was watched,
 and each channel's record. Every video in a list can be approved or blocked, and its channel too.
+
+A video's row names the list its channel is on ("Channel approved" / "Channel blocked") and offers
+only what can still be done with it ("Remove channel approval", "Unblock channel"). A pressed
+button turns into a spinner and cannot be pressed twice until the server has answered; the line at
+the bottom names the wait, then says what was saved, read from the saved state ("NASA is approved:
+its videos are shown without a check"). A channel taken from a video is saved at once (the video
+proves it exists); only a channel typed by hand is read from YouTube first, which takes yt-dlp
+several seconds. Before 2026-12-07 every channel button waited for that reading and the rows
+looked the same afterwards, which read as "the button does nothing".
 
 ### Server pieces
 

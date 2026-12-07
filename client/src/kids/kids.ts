@@ -4,13 +4,16 @@
  *  - Everything works with a remote's arrow keys, OK and Back (Samsung's key codes included), and
  *    with touch or a mouse. Focus is the real DOM focus on the tiles and buttons.
  *  - A video plays in a plain <video> element (msePlayer.ts); parts the screening marked are
- *    jumped over, and shown as dark stretches on the progress bar.
+ *    jumped over, and shown as dark stretches on the time line. The controls are laid out like
+ *    Apple TV's player (kids.html); "Block channel" there takes a channel off this screen.
+ *  - Every wait shows: a ring over the video while it loads, a spinner on the pressed button, and
+ *    one line that says what is being waited for.
  *  - The page asks the server for everything (/api/kids/...): which videos exist, whether one may
  *    be played, and its files. Nothing is decided here.
  *
  * Kept in old syntax on purpose (no `?.`, no `??`), like msePlayer.ts: TV browsers are old.
  */
-import type { KidsHomeResponse, KidsMeResponse, KidsPlayResponse, KidsRow, KidsSkip, KidsVideo } from '../../../shared/kids';
+import type { KidsBlockChannelResponse, KidsHomeResponse, KidsMeResponse, KidsPlayResponse, KidsRow, KidsSkip, KidsVideo } from '../../../shared/kids';
 import type { MediaFormat } from '../../../shared/types';
 import { MsePlayer, mseSupported } from './msePlayer';
 import './kids.css';
@@ -26,12 +29,18 @@ const playerEl = el<HTMLElement>('player');
 const videoEl = el<HTMLVideoElement>('video');
 const barEl = el<HTMLElement>('bar');
 const barTitle = el<HTMLElement>('barTitle');
+const barBy = el<HTMLElement>('barBy');
 const progressEl = el<HTMLElement>('progress');
 const progressFill = el<HTMLElement>('progressFill');
 const skipMarks = el<HTMLElement>('skipMarks');
 const timeEl = el<HTMLElement>('time');
+const timeLeftEl = el<HTMLElement>('timeLeft');
 const toastEl = el<HTMLElement>('toast');
 const playBtn = el<HTMLButtonElement>('playBtn');
+const blockBtn = el<HTMLButtonElement>('blockBtn');
+const blockSheet = el<HTMLElement>('blockSheet');
+const blockYes = el<HTMLButtonElement>('blockYes');
+const blockNo = el<HTMLButtonElement>('blockNo');
 const searchBtn = el<HTMLButtonElement>('searchBtn');
 const searchForm = el<HTMLFormElement>('searchForm');
 const searchInput = el<HTMLInputElement>('searchInput');
@@ -74,9 +83,18 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 // ---------------------------------------------------------------- the status line
 
 let statusTimer = 0;
-/** One quiet line at the bottom; with `since` it counts the seconds of a wait. */
-function setStatus(text: string, since?: number): void {
+let statusHide = 0;
+/** While this time has not come, the rows' own news ("3 videos are being checked") leaves the line alone */
+let statusHeldUntil = 0;
+/**
+ * One quiet line at the bottom; with `since` it counts the seconds of a wait and has a spinner
+ * beside it. `ms`: a result that leaves by itself after that long.
+ */
+function setStatus(text: string, since?: number, ms?: number): void {
   window.clearInterval(statusTimer);
+  window.clearTimeout(statusHide);
+  statusHeldUntil = ms ? Date.now() + ms : 0;
+  statusEl.classList.toggle('wait', !!since && !!text);
   if (!text) {
     statusEl.classList.add('hidden');
     return;
@@ -87,7 +105,31 @@ function setStatus(text: string, since?: number): void {
   show();
   statusEl.classList.remove('hidden');
   if (since) statusTimer = window.setInterval(show, 1000);
+  if (ms) {
+    statusHide = window.setTimeout(function () {
+      statusEl.classList.add('hidden');
+    }, ms);
+  }
 }
+
+/** The ring over the video: on while it is being fetched or has run out of what it loaded. */
+function setLoading(on: boolean): void {
+  playerEl.classList.toggle('loading', on);
+}
+
+// A remote or a keyboard shows where the focus is (body.keys); a finger or a mouse does not need it.
+document.addEventListener(
+  'keydown',
+  function () {
+    document.body.classList.add('keys');
+  },
+  true,
+);
+function noKeys(): void {
+  document.body.classList.remove('keys');
+}
+document.addEventListener('mousedown', noKeys, true);
+document.addEventListener('touchstart', noKeys, true);
 
 // ---------------------------------------------------------------- the rows
 
@@ -213,7 +255,7 @@ async function loadHome(): Promise<void> {
   const coming: string[] = [];
   if (home.loading) coming.push('loading ' + home.loading + ' more list' + (home.loading > 1 ? 's' : ''));
   if (home.waiting) coming.push(home.waiting + ' video' + (home.waiting > 1 ? 's are' : ' is') + ' being checked');
-  if (playerEl.classList.contains('hidden')) setStatus(coming.length ? coming.join(' · ') : '');
+  if (playerEl.classList.contains('hidden') && Date.now() >= statusHeldUntil) setStatus(coming.length ? coming.join(' · ') : '');
   polls++;
   const soon = home.loading > 0 || (home.waiting > 0 && polls < 60);
   pollTimer = window.setTimeout(loadHome, soon ? 5000 : 120000);
@@ -231,6 +273,8 @@ interface Playing {
 }
 
 let playing: Playing | null = null;
+/** The video the player is open for, from the moment its tile is pressed (`playing` is set once its files are known) */
+let current: KidsVideo | null = null;
 let playToken = 0;
 let barTimer = 0;
 let toastTimer = 0;
@@ -311,8 +355,11 @@ function tick(): void {
   const duration = videoEl.duration || 0;
   const t = videoEl.currentTime || 0;
   progressFill.style.width = duration ? Math.min(100, (t / duration) * 100) + '%' : '0';
-  timeEl.textContent = duration ? clock(t) + ' / ' + clock(duration) : '';
-  playBtn.textContent = videoEl.paused ? 'Play' : 'Pause';
+  // the time gone on the left, the time left on the right
+  timeEl.textContent = duration ? clock(t) : '';
+  timeLeftEl.textContent = duration ? '-' + clock(Math.max(0, duration - t)) : '';
+  playerEl.classList.toggle('paused', videoEl.paused);
+  playBtn.setAttribute('aria-label', videoEl.paused ? 'Play' : 'Pause');
   applySkips();
   report(false);
 }
@@ -348,7 +395,11 @@ function closePlayer(fromCode: boolean): void {
   const rowIndex = playing ? playing.rowIndex : 0;
   playToken++;
   stopPlayback();
+  current = null;
+  blockSheet.classList.add('hidden');
+  setLoading(false);
   playerEl.classList.add('hidden');
+  document.body.classList.remove('in-player');
   setStatus('');
   // the history entry the player pushed: leave it when the close did not come from Back itself
   if (fromCode && history.state && (history.state as { kidsPlayer?: boolean }).kidsPlayer) history.back();
@@ -367,11 +418,20 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
   stopPlayback();
   const wasOpen = !playerEl.classList.contains('hidden');
   playerEl.classList.remove('hidden');
+  document.body.classList.add('in-player');
   if (!wasOpen) history.pushState({ kidsPlayer: true }, '');
+  current = v;
   barTitle.textContent = v.title;
+  barBy.textContent = v.channel || '';
+  // a channel can be blocked only when the video says which one it is
+  blockBtn.classList.toggle('hidden', !(v.channelId || v.handle));
+  blockSheet.classList.add('hidden');
   skipMarks.textContent = '';
   progressFill.style.width = '0';
   timeEl.textContent = '';
+  timeLeftEl.textContent = '';
+  playerEl.classList.remove('paused');
+  setLoading(true);
   showBar();
   playBtn.focus();
   const t0 = Date.now();
@@ -381,6 +441,7 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
     res = await call<KidsPlayResponse>('POST', '/api/kids/play', { id: v.id });
   } catch (e) {
     if (token !== playToken) return;
+    setLoading(false);
     setStatus((e as Error).message);
     window.setTimeout(function () {
       if (token === playToken) closePlayer(true);
@@ -390,6 +451,7 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
   if (token !== playToken) return;
   const f = pickFormat(res.formats);
   if (!f || !f.proxyUrl) {
+    setLoading(false);
     setStatus('This video has no file this device can play.');
     window.setTimeout(function () {
       if (token === playToken) closePlayer(true);
@@ -398,6 +460,7 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
   }
   const mse = new MsePlayer(videoEl, { videoUrl: f.proxyUrl, videoCodec: f.codecDetail || 'avc1.64001F', audioUrl: f.audioProxyUrl }, function (message) {
     if (token !== playToken) return;
+    setLoading(false);
     setStatus('The video stopped: ' + message);
   });
   playing = { video: v, rowIndex: rowIndex, skips: res.skips || [], mse: mse, startedAt: Date.now(), reported: 0 };
@@ -406,6 +469,7 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
     await mse.start();
   } catch (e) {
     if (token !== playToken) return;
+    setLoading(false);
     setStatus((e as Error).message);
     window.setTimeout(function () {
       if (token === playToken) closePlayer(true);
@@ -423,6 +487,8 @@ async function play(v: KidsVideo, rowIndex: number): Promise<void> {
     setStatus('');
   } catch (e) {
     // the browser wants a key press or a tap first
+    setLoading(false);
+    playerEl.classList.add('paused');
     setStatus('Press OK to play');
     showBar();
   }
@@ -459,12 +525,22 @@ videoEl.addEventListener('pause', function () {
   showBar();
 });
 videoEl.addEventListener('playing', function () {
+  setLoading(false);
   setStatus('');
   tick();
   showBar();
 });
 videoEl.addEventListener('waiting', function () {
-  if (playing) setStatus('Loading more of the video');
+  if (!playing) return;
+  setLoading(true);
+  setStatus('Loading more of the video', Date.now());
+});
+videoEl.addEventListener('canplay', function () {
+  // paused and ready (after a seek while paused): nothing is being waited for
+  if (playing && videoEl.paused) {
+    setLoading(false);
+    setStatus('');
+  }
 });
 videoEl.addEventListener('click', function () {
   if (barEl.classList.contains('away')) showBar();
@@ -495,6 +571,76 @@ window.addEventListener('popstate', function () {
   // Back on a remote or in the browser: the player's history entry is gone, so is the player
   closePlayer(false);
 });
+
+// ---------------------------------------------------------------- "Block channel"
+
+let blockResume = false;
+
+function sameChannelAs(a: KidsVideo, b: KidsVideo): boolean {
+  if (a.channelId && b.channelId) return a.channelId === b.channelId;
+  return !!a.handle && !!b.handle && a.handle.toLowerCase() === b.handle.toLowerCase();
+}
+
+function openBlock(): void {
+  if (!current) return;
+  el<HTMLElement>('blockTitle').textContent = 'Block ' + (current.channel || 'this channel') + '?';
+  blockResume = !videoEl.paused;
+  videoEl.pause();
+  blockSheet.classList.remove('hidden');
+  // Cancel has the focus: a second press of OK must not block anything
+  blockNo.focus();
+}
+
+function closeBlock(): void {
+  if (blockSheet.classList.contains('hidden')) return;
+  blockSheet.classList.add('hidden');
+  blockBtn.focus();
+  if (blockResume) togglePlay();
+  else showBar();
+}
+
+blockBtn.addEventListener('click', openBlock);
+blockNo.addEventListener('click', closeBlock);
+blockYes.addEventListener('click', function () {
+  const v = current;
+  if (!v || blockYes.disabled) return;
+  blockYes.disabled = true;
+  blockYes.classList.add('busy');
+  setStatus('Blocking ' + (v.channel || 'the channel'), Date.now());
+  const done = function (): void {
+    blockYes.disabled = false;
+    blockYes.classList.remove('busy');
+  };
+  call<KidsBlockChannelResponse>('POST', '/api/kids/block-channel', { id: v.id }).then(
+    function (res) {
+      done();
+      // its videos leave the rows now; the server leaves them out from here on
+      const keep = function (x: KidsVideo): boolean {
+        return !sameChannelAs(x, v);
+      };
+      const next: KidsRow[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const items = rows[i].items.filter(keep);
+        if (items.length) next.push({ title: rows[i].title, items: items });
+      }
+      rows = next;
+      if (searchRow) {
+        const found = searchRow.items.filter(keep);
+        searchRow = found.length ? { title: searchRow.title, items: found } : null;
+      }
+      rowsKey = '';
+      render();
+      closePlayer(true);
+      setStatus(res.channel + ' is blocked. A parent can bring it back.', undefined, 6000);
+    },
+    function (err) {
+      done();
+      blockSheet.classList.add('hidden');
+      blockBtn.focus();
+      setStatus('The channel could not be blocked: ' + (err as Error).message, undefined, 6000);
+    },
+  );
+});
 window.addEventListener('pagehide', function () {
   report(true);
 });
@@ -517,9 +663,18 @@ searchForm.addEventListener('submit', function (e) {
   const q = searchInput.value.replace(/\s+/g, ' ').trim();
   if (!q) return;
   const t0 = Date.now();
+  const go = searchForm.querySelector('button[type="submit"]') as HTMLButtonElement;
+  if (go.disabled) return;
+  go.disabled = true;
+  go.classList.add('busy');
+  const searched = function (): void {
+    go.disabled = false;
+    go.classList.remove('busy');
+  };
   setStatus('Searching for "' + q + '"', t0);
   call<{ items: KidsVideo[]; waiting: number }>('GET', '/api/kids/search?q=' + encodeURIComponent(q)).then(
     function (res) {
+      searched();
       // no row for a search without results: the line at the bottom says so
       searchRow = res.items.length ? { title: 'Results for "' + q + '"', items: res.items } : null;
       render();
@@ -527,6 +682,7 @@ searchForm.addEventListener('submit', function (e) {
       setStatus(res.items.length ? (res.waiting ? res.waiting + ' more are being checked' : '') : res.waiting ? 'Nothing to show yet: ' + res.waiting + ' videos are being checked' : 'Nothing found');
     },
     function (err) {
+      searched();
       setStatus('The search did not work: ' + (err as Error).message);
     },
   );
@@ -614,24 +770,41 @@ function moveInRows(key: number, active: HTMLElement): boolean {
   return key === 38;
 }
 
+/** The player's buttons sit in three groups, top to bottom (data-group in kids.html). */
+const PLAYER_GROUPS = ['top', 'mid', 'low'];
+
 function moveInPlayer(key: number, active: HTMLElement): boolean {
-  const buttons = focusables(barEl);
-  const i = buttons.indexOf(active);
+  // the question "Block this channel?" is open: the arrows move between its two buttons
+  if (!blockSheet.classList.contains('hidden')) {
+    (active === blockNo ? blockYes : blockNo).focus();
+    return true;
+  }
+  const group = barEl.contains(active) && active.closest ? (active.closest('[data-group]') as HTMLElement | null) : null;
   const hidden = barEl.classList.contains('away');
   showBar();
   if (hidden) {
-    // the bar was away: the arrows seek, as on any TV player; up / down only bring the bar back
+    // the controls were away: left and right skip, as on any TV player; up / down only bring them back
     if (key === 37) seekBy(-10);
     if (key === 39) seekBy(10);
-    if (i < 0) playBtn.focus();
+    if (!group) playBtn.focus();
+    return true;
+  }
+  if (!group) {
+    playBtn.focus();
     return true;
   }
   if (key === 37 || key === 39) {
-    const n = buttons[(i < 0 ? buttons.indexOf(playBtn) : i) + (key === 37 ? -1 : 1)];
+    const list = focusables(group);
+    const n = list[list.indexOf(active) + (key === 37 ? -1 : 1)];
     if (n) n.focus();
     return true;
   }
-  if (i < 0) playBtn.focus();
+  const to = PLAYER_GROUPS[PLAYER_GROUPS.indexOf(group.getAttribute('data-group') || '') + (key === 38 ? -1 : 1)];
+  if (to === 'mid') playBtn.focus();
+  else if (to) {
+    const target = focusables(barEl.querySelector('[data-group="' + to + '"]') as HTMLElement)[0];
+    if (target) target.focus();
+  }
   return true;
 }
 
@@ -640,12 +813,27 @@ document.addEventListener('keydown', function (e) {
   const active = (document.activeElement || document.body) as HTMLElement;
   const inPlayer = !playerEl.classList.contains('hidden');
   if (KEY_BACK.indexOf(key) >= 0 || (key === 8 && active.tagName !== 'INPUT')) {
-    if (inPlayer) {
+    if (inPlayer && !blockSheet.classList.contains('hidden')) {
+      // Back answers the question with "Cancel"
+      e.preventDefault();
+      closeBlock();
+    } else if (inPlayer) {
       e.preventDefault();
       closePlayer(true);
     } else if (!searchForm.classList.contains('hidden')) {
       e.preventDefault();
       el<HTMLButtonElement>('searchClose').click();
+    }
+    return;
+  }
+  if (inPlayer && !blockSheet.classList.contains('hidden')) {
+    // only the question's two buttons: arrows move between them, OK presses the focused one
+    if (key >= 37 && key <= 40) {
+      e.preventDefault();
+      moveInPlayer(key, active);
+    } else if (key === 13 && active !== blockYes && active !== blockNo) {
+      e.preventDefault();
+      blockNo.focus();
     }
     return;
   }

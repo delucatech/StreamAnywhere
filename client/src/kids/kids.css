@@ -55,6 +55,35 @@ body {
   background: #2e3866;
 }
 
+/* ---- waiting: one spinner shape, used by a pressed button, the status line and the player */
+@keyframes kids-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.kids-top-btn.busy {
+  position: relative;
+  color: transparent;
+}
+.kids-top-btn.busy::after,
+.kids-sheet-btn.busy::after,
+.kids-status.wait::before {
+  content: '';
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  border: 0.14em solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  animation: kids-spin 0.8s linear infinite;
+}
+.kids-top-btn.busy::after,
+.kids-sheet-btn.busy::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -0.64em 0 0 -0.64em;
+}
+
 .kids-search {
   display: flex;
   align-items: center;
@@ -191,81 +220,293 @@ body {
   height: 100%;
   background: #000;
 }
+/*
+ * The controls, in the manner of Apple TV's player: round frosted-glass buttons with a picture
+ * and no words, a thin white line for the time, and a button that turns white and grows when a
+ * remote's focus is on it. The layer covers the whole picture and lets taps through to the video;
+ * only the buttons and the time line take them.
+ */
 .kids-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0) 24%, rgba(0, 0, 0, 0) 52%, rgba(0, 0, 0, 0.82));
+  transition: opacity 0.3s;
+}
+.kids-bar button,
+.kids-progress {
+  pointer-events: auto;
+}
+.kids-bar.away {
+  opacity: 0;
+}
+.kids-bar.away button,
+.kids-bar.away .kids-progress {
+  pointer-events: none;
+}
+.kids-bar-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 1.1em 4vw 0;
+  padding-top: calc(1.1em + env(safe-area-inset-top));
+}
+.kids-bar-mid {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  height: 5.4em;
+  margin-top: -2.7em;
+  text-align: center;
+  white-space: nowrap;
+}
+.kids-bar-low {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 3em 4vw 1.4em;
-  padding-bottom: calc(1.4em + env(safe-area-inset-bottom));
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0));
-  transition: opacity 0.25s;
+  padding: 0 4vw 1.2em;
+  padding-bottom: calc(1.2em + env(safe-area-inset-bottom));
 }
-.kids-bar.away {
-  opacity: 0;
-  pointer-events: none;
+
+.kids-round,
+.kids-pill,
+.kids-sheet-btn {
+  font: inherit;
+  color: #fff;
+  border: 0;
+  cursor: pointer;
+  background: rgba(70, 70, 78, 0.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7);
+  backdrop-filter: blur(24px) saturate(1.7);
+  transition:
+    transform 0.16s ease-out,
+    background-color 0.16s,
+    color 0.16s,
+    box-shadow 0.16s;
+}
+.kids-round {
+  display: inline-block;
+  vertical-align: middle;
+  width: 3em;
+  height: 3em;
+  padding: 0;
+  border-radius: 50%;
+}
+.kids-round svg {
+  display: block;
+  width: 54%;
+  height: 54%;
+  margin: 0 auto;
+}
+.kids-round.big {
+  width: 4em;
+  height: 4em;
+  margin: 0 1.7em;
+}
+.kids-round.big svg {
+  width: 68%;
+  height: 68%;
+}
+.kids-round.huge {
+  width: 5.4em;
+  height: 5.4em;
+}
+/* play or pause: the one that pressing the button would do */
+.kids-round .ic-play,
+.kids-player.paused .kids-round .ic-pause {
+  display: none;
+}
+.kids-player.paused .kids-round .ic-play {
+  display: block;
+}
+.kids-pill {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 0.7em;
+  padding: 0.5em 1.05em 0.5em 0.8em;
+  border-radius: 999px;
+  font-size: 0.82em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kids-pill svg {
+  display: inline-block;
+  vertical-align: -0.24em;
+  width: 1.25em;
+  height: 1.25em;
+  margin-right: 0.35em;
+}
+.kids-round:focus,
+.kids-pill:focus,
+.kids-sheet-btn:focus {
+  outline: none;
+}
+.kids-round:active,
+.kids-pill:active,
+.kids-sheet-btn:active {
+  transform: scale(0.93);
+  background: rgba(120, 120, 128, 0.7);
+}
+/* a remote or a keyboard (body.keys): the focused button is white, larger and lifted, as on Apple TV.
+   Not for a finger or a mouse, where the focus stays on whatever was tapped last. */
+.keys .kids-round:focus,
+.keys .kids-pill:focus,
+.keys .kids-sheet-btn:focus {
+  color: #16181d;
+  background: rgba(255, 255, 255, 0.96);
+  transform: scale(1.14);
+  box-shadow: 0 0.6em 1.8em rgba(0, 0, 0, 0.5);
+}
+.keys .kids-sheet-btn:focus {
+  transform: scale(1.04);
+}
+
+.kids-bar-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 0.7em;
+}
+.kids-bar-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+.kids-bar-actions {
+  flex: 0 0 auto;
 }
 .kids-bar-title {
-  font-size: 1.25em;
+  font-size: 1.45em;
   font-weight: 700;
-  margin-bottom: 0.6em;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kids-progress {
-  position: relative;
-  height: 10px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.25);
+.kids-bar-by {
+  margin-top: 0.1em;
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* the time line: thin, with room above and below for a finger */
+.kids-progress {
+  padding: 0.5em 0;
   cursor: pointer;
 }
-.kids-progress i {
+.kids-track {
+  position: relative;
+  height: 0.3em;
+  min-height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.3);
+  overflow: hidden;
+}
+.kids-track i {
   position: absolute;
   top: 0;
   left: 0;
   height: 100%;
   width: 0;
-  background: #ffd54a;
+  border-radius: 999px;
+  background: #fff;
 }
 /* a part that will be skipped */
-.kids-progress b {
+.kids-track b {
   position: absolute;
   top: 0;
   height: 100%;
-  background: rgba(20, 24, 40, 0.85);
+  background: rgba(0, 0, 0, 0.72);
 }
-.kids-bar-row {
+.kids-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* the wait: a ring where the play button is (around it when the controls are shown) */
+.kids-spinner {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5.4em;
+  height: 5.4em;
+  margin: -2.7em 0 0 -2.7em;
+  border-radius: 50%;
+  border: 0.28em solid rgba(255, 255, 255, 0.22);
+  border-top-color: #fff;
+  animation: kids-spin 0.9s linear infinite;
+  pointer-events: none;
+  /* above the controls: the play button's frosted glass would blur it away */
+  z-index: 2;
+}
+.kids-player.loading .kids-spinner {
+  display: block;
+}
+.kids-player.loading #playBtn svg {
+  opacity: 0;
+}
+
+/* "Block channel": a sheet over the paused video */
+.kids-sheet {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
-  margin-top: 0.9em;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
 }
-.kids-bar-btn {
-  font: inherit;
+.kids-sheet-box {
+  width: 24em;
+  max-width: 86vw;
+  padding: 1.5em 1.5em 1.1em;
+  border-radius: 1.3em;
+  text-align: center;
+  background: rgba(44, 44, 50, 0.86);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+  backdrop-filter: blur(30px) saturate(1.7);
+  box-shadow: 0 1.2em 3em rgba(0, 0, 0, 0.5);
+}
+.kids-sheet-box h2 {
+  margin: 0 0 0.3em;
+  font-size: 1.25em;
+}
+.kids-sheet-box p {
+  margin: 0 0 1.1em;
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.75);
+}
+.kids-sheet-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin-top: 0.55em;
+  padding: 0.7em 1em;
+  border-radius: 0.8em;
   font-weight: 700;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.16);
-  border: 3px solid transparent;
-  border-radius: 999px;
-  padding: 0.5em 1.2em;
-  margin-right: 0.7em;
-  cursor: pointer;
+  background: rgba(120, 120, 128, 0.36);
 }
-.kids-bar-btn.main {
-  min-width: 6.5em;
-  background: rgba(255, 255, 255, 0.28);
+.kids-sheet-btn.danger {
+  color: #ff6961;
 }
-.kids-bar-btn:focus {
-  outline: none;
-  border-color: #ffd54a;
-  background: rgba(255, 255, 255, 0.34);
+.kids-sheet-btn.busy {
+  color: transparent !important;
 }
-.kids-time {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  color: #e6e9ff;
-}
+
 .kids-toast {
   position: absolute;
   top: 6vh;
@@ -273,7 +514,9 @@ body {
   transform: translateX(-50%);
   padding: 0.5em 1.2em;
   border-radius: 999px;
-  background: rgba(16, 20, 38, 0.9);
+  background: rgba(60, 60, 67, 0.72);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7);
+  backdrop-filter: blur(24px) saturate(1.7);
   color: #fff;
   font-weight: 600;
 }
@@ -293,6 +536,32 @@ body {
   background: linear-gradient(to top, rgba(16, 20, 38, 0.95), rgba(16, 20, 38, 0));
   pointer-events: none;
 }
+.kids-status.wait::before {
+  display: inline-block;
+  vertical-align: -0.16em;
+  margin-right: 0.55em;
+  border-color: rgba(170, 179, 223, 0.3);
+  border-top-color: #aab3df;
+}
+/* the rows behind an open player do not scroll (and show no scroll bar beside the video) */
+.kids-body.in-player {
+  overflow: hidden;
+}
+/* over a video the line sits under the spinner, clear of the time line at the bottom */
+.in-player .kids-status {
+  bottom: auto;
+  top: 50%;
+  margin-top: 3.6em;
+  padding-bottom: 0.5em;
+  font-size: 0.95em;
+  font-weight: 600;
+  color: #fff;
+  background: none;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+}
+.in-player .kids-status.wait::before {
+  display: none;
+}
 
 /* a phone or a narrow window: bigger share of the width per tile */
 @media (max-width: 700px) {
@@ -303,6 +572,19 @@ body {
     width: 62vw;
     min-width: 0;
     margin-right: 3vw;
+  }
+  /* a phone held upright: the words leave the two buttons above the time line, the middle ones move closer */
+  .kids-pill span {
+    display: none;
+  }
+  .kids-pill {
+    padding: 0.6em 0.7em;
+  }
+  .kids-pill svg {
+    margin-right: 0;
+  }
+  .kids-round.big {
+    margin: 0 0.9em;
   }
 }
 /* a TV: larger type */

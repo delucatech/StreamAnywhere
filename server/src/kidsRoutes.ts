@@ -17,7 +17,7 @@
  * or a parent approved are known.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { KidsChannel, KidsChannelRequest, KidsHomeResponse, KidsMeResponse, KidsParentState, KidsPlayResponse, KidsRow, KidsRulesPatch, KidsVideo, KidsVideoRequest, KidsVideoResponse, KidsWatchedRequest } from '../../shared/kids';
+import type { KidsBlockChannelRequest, KidsBlockChannelResponse, KidsChannel, KidsChannelRequest, KidsHomeResponse, KidsMeResponse, KidsParentState, KidsPlayResponse, KidsRow, KidsRulesPatch, KidsVideo, KidsVideoRequest, KidsVideoResponse, KidsWatchedRequest } from '../../shared/kids';
 import type { FeedItem } from '../../shared/types';
 import { isSitePassword, requestRole, sitePasswordOn } from './auth';
 import { sharedJob } from './jobs';
@@ -86,6 +86,18 @@ async function readChannel(c: { id?: string; handle?: string }): Promise<Channel
     items.push({ ...toCandidate(it), channel: channel.name || it.author?.nickname, channelId: channel.id, handle: channel.handle });
   }
   return { channel, items };
+}
+
+/**
+ * A channel that went on a list knowing only its id or only its @handle is read once, later, to
+ * learn the other: a video names its channel by either, and the list has to match both.
+ */
+function learnLater(ch: { id?: string; handle?: string }): void {
+  if (ch.id && ch.handle) return;
+  readChannel(ch).then(
+    (res) => learnChannel(res.channel),
+    (e) => log(`kids: channel ${ch.handle || ch.id} could not be read after it was listed (${String((e as Error).message || e).slice(0, 160)})`),
+  );
 }
 
 function sources(): Source[] {
@@ -304,6 +316,22 @@ export function registerKids(app: FastifyInstance, limit: { config: { rateLimit:
     }
   });
 
+  // "Block channel" on the kids screen itself. A kids device may do this without the parent's
+  // password because it can only take videos away; the Parental controls list it and can undo it.
+  app.post<{ Body: KidsBlockChannelRequest }>('/api/kids/block-channel', limit, async (req, reply) => {
+    const id = videoIdOf(req.body?.id);
+    const v = id ? listed.get(id) || knownVideo(id) : undefined;
+    if (!v || !(v.channelId || v.handle)) return reply.code(404).send({ error: 'The channel of this video is not known' });
+    const kid = requestRole(req) === 'kid';
+    const rules = setChannel('block', { id: v.channelId, handle: v.handle, name: v.channel, ...(kid ? { from: 'kids' as const } : {}) });
+    if (!rules) return reply.code(400).send({ error: 'That is not a YouTube channel' });
+    const ch = rules.blockedChannels[rules.blockedChannels.length - 1];
+    req.log.info({ channel: ch.handle || ch.id, by: kid ? 'kids screen' : 'parent, on the kids screen' }, 'kids channel blocked');
+    learnLater(ch);
+    const out: KidsBlockChannelResponse = { ok: true, channel: ch.name };
+    return out;
+  });
+
   app.post<{ Body: KidsWatchedRequest }>('/api/kids/watched', async (req, reply) => {
     const id = videoIdOf(req.body?.id);
     const v = id ? listed.get(id) || knownVideo(id) : undefined;
@@ -385,10 +413,13 @@ export function registerKids(app: FastifyInstance, limit: { config: { rateLimit:
     }
     if (!ch) return reply.code(400).send({ error: 'Enter a channel as @name, its address, or the address of one of its videos' });
     if (b.action !== 'remove') {
-      // Read the channel once: it proves the channel exists, and names its id, @handle and title
-      // (a list entry with both is matched whichever of the two a video carries).
       const already = [...kidsRules().approvedChannels, ...kidsRules().blockedChannels].find((c) => sameChannel(c, ch!));
-      if (!already?.id || !already?.handle || !ch.name) {
+      if (!ch.name && already) ch = { ...ch, name: already.name };
+      // A channel typed by hand (no name yet) is read once: it proves the channel exists, and names
+      // its id, @handle and title. A channel taken from a video is saved at once - the video proves
+      // it exists, and reading it takes yt-dlp several seconds the button should not wait for; what
+      // is missing is learnt afterwards (its first listing when approved, learnLater when blocked).
+      if (!ch.name) {
         try {
           const res = await readChannel(ch);
           ch = { id: res.channel.id || ch.id, handle: res.channel.handle || ch.handle, name: res.channel.name || ch.name };
@@ -402,6 +433,7 @@ export function registerKids(app: FastifyInstance, limit: { config: { rateLimit:
       }
     }
     if (!setChannel(b.action, ch)) return reply.code(400).send({ error: 'That is not a YouTube channel' });
+    if (b.action === 'block') learnLater(ch);
     req.log.info({ channel: ch.handle || ch.id, action: b.action }, 'kids channel list changed');
     return parentState();
   });

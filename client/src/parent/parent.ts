@@ -69,6 +69,7 @@ function setStatus(text: string, opts: { since?: number; error?: boolean; ms?: n
   window.clearInterval(statusTimer);
   window.clearTimeout(statusHide);
   statusEl.classList.toggle('err', !!opts.error);
+  statusEl.classList.toggle('wait', !!opts.since && !!text);
   if (!text) {
     statusEl.classList.add('hidden');
     return;
@@ -82,16 +83,48 @@ function setStatus(text: string, opts: { since?: number; error?: boolean; ms?: n
   else statusHide = window.setTimeout(() => statusEl.classList.add('hidden'), opts.ms ?? (opts.error ? 8000 : 3500));
 }
 
-/** Runs one change: the wait is named at the bottom, the answer's state is drawn, an error is said. */
-async function change<T>(label: string, work: () => Promise<T>, done?: string): Promise<T | undefined> {
+/**
+ * The button (or the tick box's line) that was just pressed: the change it starts marks it as
+ * waiting. Noted in the capture phase, so it is known before the control's own handler runs, and
+ * forgotten right after, so a change nobody pressed for marks nothing.
+ */
+let pressed: HTMLElement | null = null;
+function notePressed(e: Event): void {
+  const t = e.target as HTMLElement | null;
+  const el = t && t.closest ? (t.closest('button') as HTMLElement | null) || (t.closest('label') as HTMLElement | null) : null;
+  if (!el) return;
+  pressed = el;
+  window.setTimeout(() => {
+    if (pressed === el) pressed = null;
+  }, 0);
+}
+document.addEventListener('click', notePressed, true);
+document.addEventListener('change', notePressed, true);
+
+/**
+ * Runs one change: the pressed control turns into a spinner and cannot be pressed twice, the wait
+ * is named at the bottom, the answer's state is drawn, an error is said.
+ */
+async function change<T>(label: string, work: () => Promise<T>, done?: string | ((out: T) => string)): Promise<T | undefined> {
+  const el = pressed;
+  pressed = null;
+  if (el) {
+    el.classList.add('busy');
+    if (el instanceof HTMLButtonElement) el.disabled = true;
+  }
   setStatus(label, { since: Date.now() });
   try {
     const out = await work();
-    setStatus(done || '');
+    setStatus(typeof done === 'function' ? done(out) : done || '');
     return out;
   } catch (e) {
     if ((e as ApiError).status !== 401) setStatus((e as Error).message, { error: true });
     return undefined;
+  } finally {
+    if (el) {
+      el.classList.remove('busy');
+      if (el instanceof HTMLButtonElement) el.disabled = false;
+    }
   }
 }
 
@@ -164,8 +197,41 @@ const saveRules = (patch: KidsRulesPatch, done = 'Saved'): Promise<void> =>
     if (s) draw(s);
   });
 
+/** Same channel: the same id, or (when one side has no id) the same @handle. As the server's sameChannel. */
+function sameChannel(a: { id?: string; handle?: string }, b: { id?: string; handle?: string }): boolean {
+  if (a.id && b.id) return a.id === b.id;
+  return !!a.handle && !!b.handle && a.handle.toLowerCase() === b.handle.toLowerCase();
+}
+
+/** Which list a video's channel is on, as the rules stand. */
+function channelState(v: KidsVideo): 'approved' | 'blocked' | undefined {
+  if (!state || (!v.channelId && !v.handle)) return undefined;
+  const ch = { id: v.channelId, handle: v.handle };
+  if (state.rules.blockedChannels.some((c) => sameChannel(c, ch))) return 'blocked';
+  if (state.rules.approvedChannels.some((c) => sameChannel(c, ch))) return 'approved';
+  return undefined;
+}
+
+/** A channel change. The line that confirms it is read from the saved state, not assumed. */
 const channelDo = (req: KidsChannelRequest, label: string): Promise<boolean> =>
-  change(label, () => call<KidsParentState>('POST', '/api/parent/kids/channel', req), 'Saved').then((s) => {
+  change(
+    label,
+    () => call<KidsParentState>('POST', '/api/parent/kids/channel', req),
+    (s) => {
+      const ref = req.channel || {};
+      const on = (list: KidsChannel[]): KidsChannel | undefined => (req.channel ? list.find((c) => sameChannel(c, ref)) : list[list.length - 1]);
+      const name = (c: KidsChannel | undefined): string => (c && c.name) || req.channel?.name || 'The channel';
+      if (req.action === 'approve') {
+        const c = on(s.rules.approvedChannels);
+        return c ? `${name(c)} is approved: its videos are shown without a check` : 'The channel was not saved';
+      }
+      if (req.action === 'block') {
+        const c = on(s.rules.blockedChannels);
+        return c ? `${name(c)} is blocked: its videos are never shown` : 'The channel was not saved';
+      }
+      return `${name(undefined)} is off the list`;
+    },
+  ).then((s) => {
     if (s) draw(s);
     return !!s;
   });
@@ -181,7 +247,9 @@ function channelChips(list: KidsChannel[], target: HTMLElement, none: string): v
   target.textContent = '';
   for (const c of list) {
     target.appendChild(
-      chip(c.name, c.handle ? `@${c.handle}` : undefined, 'Remove', () => void channelDo({ action: 'remove', channel: { id: c.id, handle: c.handle } }, `Removing ${c.name}`)),
+      chip(c.name, [c.handle ? `@${c.handle}` : '', c.from === 'kids' ? 'blocked on the kids screen' : ''].filter(Boolean).join(' · ') || undefined, 'Remove', () =>
+        void channelDo({ action: 'remove', channel: { id: c.id, handle: c.handle, name: c.name } }, `Removing ${c.name}`),
+      ),
     );
   }
 }
@@ -224,7 +292,10 @@ function videoRow(v: KidsVideo, extra: (body: HTMLElement) => void): HTMLElement
   a.target = '_blank';
   a.rel = 'noopener';
   body.appendChild(a);
-  body.appendChild(node('div', 'par-video-by', [v.channel, v.duration ? clock(v.duration) : ''].filter(Boolean).join(' · ')));
+  const by = node('div', 'par-video-by', [v.channel, v.duration ? clock(v.duration) : ''].filter(Boolean).join(' · '));
+  const chState = channelState(v);
+  if (chState) by.appendChild(node('span', `par-badge ${chState === 'approved' ? 'allow' : 'block'} channel`, chState === 'approved' ? 'Channel approved' : 'Channel blocked'));
+  body.appendChild(by);
   extra(body);
   row.appendChild(body);
   return row;
@@ -247,9 +318,14 @@ function videoActions(v: KidsVideo, verdict?: KidsVerdict): HTMLElement {
     );
   }
   if (v.channelId || v.handle) {
+    // what can still be done with the channel: the list it is on already is not offered again
     const ch = { id: v.channelId, handle: v.handle, name: v.channel };
-    box.appendChild(button('Approve channel', 'ghost', () => void channelDo({ action: 'approve', channel: ch }, `Approving ${v.channel || 'the channel'}`)));
-    box.appendChild(button('Block channel', 'ghost', () => void channelDo({ action: 'block', channel: ch }, `Blocking ${v.channel || 'the channel'}`)));
+    const name = v.channel || 'the channel';
+    const on = channelState(v);
+    if (on !== 'approved') box.appendChild(button('Approve channel', 'ghost', () => void channelDo({ action: 'approve', channel: ch }, `Approving ${name}`)));
+    if (on === 'approved') box.appendChild(button('Remove channel approval', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Taking ${name} off the approved channels`)));
+    if (on !== 'blocked') box.appendChild(button('Block channel', 'ghost', () => void channelDo({ action: 'block', channel: ch }, `Blocking ${name}`)));
+    if (on === 'blocked') box.appendChild(button('Unblock channel', 'ghost', () => void channelDo({ action: 'remove', channel: ch }, `Unblocking ${name}`)));
   }
   return box;
 }

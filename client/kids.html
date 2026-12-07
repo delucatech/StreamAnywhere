@@ -33,19 +33,73 @@
       <p class="kids-notice hidden" id="notice"></p>
     </div>
 
-    <!-- The player: a plain <video>, with a bar of its own (TV remotes have no pointer) -->
+    <!--
+      The player: a plain <video>, with controls of its own (TV remotes have no pointer), laid out
+      the way Apple TV's player is: a round Back at the top left, skip back / play / skip forward in
+      the middle, and at the bottom the title over a thin line with the time gone and the time left.
+      The three groups (data-group) are what a remote's Up and Down move between.
+    -->
     <div class="kids-player hidden" id="player">
       <video id="video" playsinline></video>
+      <!-- shown while the video is being fetched or has run out of what it loaded -->
+      <div class="kids-spinner" aria-hidden="true"></div>
       <div class="kids-bar" id="bar">
-        <div class="kids-bar-title" id="barTitle"></div>
-        <div class="kids-progress" id="progress"><i id="progressFill"></i><span id="skipMarks"></span></div>
-        <div class="kids-bar-row">
-          <button type="button" class="kids-bar-btn" id="backBtn">Back</button>
-          <button type="button" class="kids-bar-btn" id="rewBtn" aria-label="Back 10 seconds">&#8722;10</button>
-          <button type="button" class="kids-bar-btn main" id="playBtn">Pause</button>
-          <button type="button" class="kids-bar-btn" id="fwdBtn" aria-label="Forward 10 seconds">+10</button>
-          <button type="button" class="kids-bar-btn" id="nextBtn">Next</button>
-          <span class="kids-time" id="time"></span>
+        <div class="kids-bar-top" data-group="top">
+          <button type="button" class="kids-round" id="backBtn" aria-label="Back">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4.5 7.5 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
+        <div class="kids-bar-mid" data-group="mid">
+          <button type="button" class="kids-round big" id="rewBtn" aria-label="Back 10 seconds">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5a7.5 7.5 0 1 1-7.5 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+              <path d="M12.6 1.6v6.8L7.9 5z" fill="currentColor" />
+              <text x="12" y="15.4" font-size="7" font-weight="700" text-anchor="middle" fill="currentColor" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">10</text>
+            </svg>
+          </button>
+          <button type="button" class="kids-round huge" id="playBtn" aria-label="Pause">
+            <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h3.6v15H6.5zM13.9 4.5h3.6v15h-3.6z" fill="currentColor" /></svg>
+            <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4.2v15.6L20 12z" fill="currentColor" /></svg>
+          </button>
+          <button type="button" class="kids-round big" id="fwdBtn" aria-label="Forward 10 seconds">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5a7.5 7.5 0 1 0 7.5 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+              <path d="M11.4 1.6v6.8L16.1 5z" fill="currentColor" />
+              <text x="12" y="15.4" font-size="7" font-weight="700" text-anchor="middle" fill="currentColor" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">10</text>
+            </svg>
+          </button>
+        </div>
+        <div class="kids-bar-low">
+          <div class="kids-bar-head">
+            <div class="kids-bar-text">
+              <div class="kids-bar-title" id="barTitle"></div>
+              <div class="kids-bar-by" id="barBy"></div>
+            </div>
+            <span class="kids-bar-actions" data-group="low">
+              <button type="button" class="kids-pill" id="blockBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="2.2" /><path d="M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg>
+                <span>Block channel</span>
+              </button>
+              <button type="button" class="kids-pill" id="nextBtn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 4.8v14.4L15.6 12zM17 4.8h2.6v14.4H17z" fill="currentColor" /></svg>
+                <span>Next</span>
+              </button>
+            </span>
+          </div>
+          <div class="kids-progress" id="progress">
+            <div class="kids-track"><i id="progressFill"></i><span id="skipMarks"></span></div>
+          </div>
+          <div class="kids-times"><span id="time"></span><span id="timeLeft"></span></div>
+        </div>
+      </div>
+
+      <!-- "Block channel": asked once more before it happens -->
+      <div class="kids-sheet hidden" id="blockSheet" role="dialog" aria-modal="true" aria-labelledby="blockTitle">
+        <div class="kids-sheet-box">
+          <h2 id="blockTitle"></h2>
+          <p>Its videos will not be shown here any more. Only a parent can bring it back.</p>
+          <button type="button" class="kids-sheet-btn danger" id="blockYes">Block</button>
+          <button type="button" class="kids-sheet-btn" id="blockNo">Cancel</button>
         </div>
       </div>
       <div class="kids-toast hidden" id="toast"></div>

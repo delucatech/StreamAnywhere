@@ -19,6 +19,8 @@ export interface KidsChannel {
   name: string;
   avatar?: string;
   addedAt: number;
+  /** 'kids': blocked with the kids screen's own "Block channel" (the Parental controls say so) */
+  from?: 'kids';
 }
 
 export interface KidsRules {
@@ -117,6 +119,17 @@ export interface KidsPlayResponse extends ResolveResponse {
 }
 
 /** POST /api/kids/watched */
+/** POST /api/kids/block-channel {id}: the channel of that video is never shown again (a parent can undo it). */
+export interface KidsBlockChannelRequest {
+  /** A video of the channel, as the kids screen shows it */
+  id: string;
+}
+export interface KidsBlockChannelResponse {
+  ok: true;
+  /** The channel's name, for the line that confirms it */
+  channel: string;
+}
+
 export interface KidsWatchedRequest {
   id: string;
   /** Seconds watched so far */

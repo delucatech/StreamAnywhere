@@ -149,6 +149,54 @@ a:focus-visible {
   cursor: default;
 }
 
+/* ---- waiting: the pressed control turns into a spinner until the server has answered */
+@keyframes par-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.par-btn.busy,
+.par-chip button.busy {
+  position: relative;
+  color: transparent !important;
+  opacity: 1;
+  cursor: progress;
+}
+.par-btn.busy::after,
+.par-chip button.busy::after,
+.par-choice.busy::after,
+.par-status.wait::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  animation: par-spin 0.8s linear infinite;
+}
+.par-btn.busy::after,
+.par-chip button.busy::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -9px 0 0 -9px;
+}
+/* on the yellow button the spinner is dark */
+.par-btn.busy:not(.ghost):not(.danger)::after {
+  border-color: rgba(42, 33, 0, 0.25);
+  border-top-color: var(--accent-ink);
+}
+.par-choice.busy {
+  cursor: progress;
+}
+.par-choice.busy span {
+  opacity: 0.6;
+}
+.par-choice.busy::after {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+
 .par-choice {
   display: flex;
   gap: 10px;
@@ -304,6 +352,10 @@ a:focus-visible {
   background: var(--ok);
   color: #00301f;
 }
+/* beside a video's channel name: which list the channel is on */
+.par-badge.channel {
+  margin: 0 0 0 8px;
+}
 
 .par-status {
   position: fixed;
@@ -320,6 +372,13 @@ a:focus-visible {
 }
 .par-status.err {
   color: var(--err);
+}
+.par-status.wait::before {
+  display: inline-block;
+  vertical-align: -3px;
+  margin-right: 8px;
+  border-color: rgba(244, 246, 251, 0.25);
+  border-top-color: var(--text);
 }
 
 @media (max-width: 560px) {
