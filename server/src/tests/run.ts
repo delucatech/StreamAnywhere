@@ -18,6 +18,7 @@ import { activityChecks } from './activity';
 import { youtubeAvatarChecks } from './youtubeAvatar';
 import { tiktokGuestChecks, tiktokGuestNetworkChecks } from './tiktokGuest';
 import { tiktokAccountsChecks } from './tiktokAccounts';
+import { kidsChecks } from './kids';
 import { setAvatarTransport } from '../youtubeAvatar';
 import { hostAllowed, ipIsPrivate, assertSafeUpstream } from '../ssrf';
 import { parseTikTokUrl } from '../tiktok';
@@ -1902,6 +1903,7 @@ async function homeTopUpChecks(): Promise<void> {
   await youtubeAvatarChecks(check);
   await tiktokGuestChecks(check);
   await tiktokAccountsChecks(check);
+  await kidsChecks(check);
   await youtubeTvOfflineChecks();
   await inboxCancelChecks();
   await homeTopUpChecks();

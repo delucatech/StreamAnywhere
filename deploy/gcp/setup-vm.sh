@@ -36,6 +36,11 @@ DUCKDNS_TOKEN="${DUCKDNS_TOKEN:-$(meta duckdns-token)}"
 AUTO_DEPLOY="${AUTO_DEPLOY:-$(meta auto-deploy)}"
 AUTO_DEPLOY="${AUTO_DEPLOY:-$(sed -n 's/^AUTO_DEPLOY=//p' /etc/streamanywhere.env 2>/dev/null | tail -1 || true)}"
 [ "$AUTO_DEPLOY" = 1 ] || AUTO_DEPLOY=0
+# Kids mode's AI check (Google Gemini): the key is never in the repository. It comes from the
+# instance metadata (gemini-api-key) or from the line already in the env file (written there by
+# hand), so it survives this script rewriting that file on every boot. Never echoed.
+GEMINI_API_KEY="${GEMINI_API_KEY:-$(meta gemini-api-key)}"
+GEMINI_API_KEY="${GEMINI_API_KEY:-$(sed -n 's/^GEMINI_API_KEY=//p' /etc/streamanywhere.env 2>/dev/null | tail -1 || true)}"
 APP_DIR=/opt/streamanywhere
 APP_USER=streamanywhere
 EXTERNAL_IP="$(curl -fsS -H 'Metadata-Flavor: Google' 'http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip' 2>/dev/null || curl -fsS https://api.ipify.org || echo '')"
@@ -224,6 +229,7 @@ ${FFMPEG_BIN:+FFMPEG_PATH=$FFMPEG_BIN}
 LOG_LEVEL=info
 DEPLOY_BRANCH=$BRANCH
 AUTO_DEPLOY=$AUTO_DEPLOY
+${GEMINI_API_KEY:+GEMINI_API_KEY=$GEMINI_API_KEY}
 EOF
 chmod 640 /etc/streamanywhere.env; chown root:"$APP_USER" /etc/streamanywhere.env
 cat > /etc/systemd/system/streamanywhere.service <<EOF

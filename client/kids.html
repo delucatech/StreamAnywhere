@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101426" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Videos</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/kids/kids.css" />
+  </head>
+  <body class="kids-body">
+    <!-- Kids mode (TVs and iPads): rows of videos a parent's rules allow, played in a plain <video> element. -->
+    <div class="kids-page" id="page">
+      <header class="kids-top" id="top">
+        <h1 class="kids-title">Videos</h1>
+        <span class="kids-top-buttons">
+          <button type="button" class="kids-top-btn hidden" id="searchBtn">Search</button>
+          <button type="button" class="kids-top-btn" id="parentBtn">Parents</button>
+        </span>
+      </header>
+
+      <form class="kids-search hidden" id="searchForm" autocomplete="off">
+        <input type="search" id="searchInput" placeholder="Search videos" enterkeyhint="search" />
+        <button type="submit" class="kids-top-btn">Go</button>
+        <button type="button" class="kids-top-btn" id="searchClose">Close</button>
+      </form>
+
+      <main class="kids-rows" id="rows" aria-label="Videos"></main>
+      <p class="kids-notice hidden" id="notice"></p>
+    </div>
+
+    <!-- The player: a plain <video>, with a bar of its own (TV remotes have no pointer) -->
+    <div class="kids-player hidden" id="player">
+      <video id="video" playsinline></video>
+      <div class="kids-bar" id="bar">
+        <div class="kids-bar-title" id="barTitle"></div>
+        <div class="kids-progress" id="progress"><i id="progressFill"></i><span id="skipMarks"></span></div>
+        <div class="kids-bar-row">
+          <button type="button" class="kids-bar-btn" id="backBtn">Back</button>
+          <button type="button" class="kids-bar-btn" id="rewBtn" aria-label="Back 10 seconds">&#8722;10</button>
+          <button type="button" class="kids-bar-btn main" id="playBtn">Pause</button>
+          <button type="button" class="kids-bar-btn" id="fwdBtn" aria-label="Forward 10 seconds">+10</button>
+          <button type="button" class="kids-bar-btn" id="nextBtn">Next</button>
+          <span class="kids-time" id="time"></span>
+        </div>
+      </div>
+      <div class="kids-toast hidden" id="toast"></div>
+    </div>
+
+    <!-- one quiet line for whatever is being waited for -->
+    <div class="kids-status hidden" id="status" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/kids/kids.ts"></script>
+  </body>
+</html>

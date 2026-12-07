@@ -32,7 +32,7 @@ export interface AppUpdateOptions {
   canReload?: () => boolean;
 }
 
-type UpdateState = 'current' | 'updated' | 'unreachable' | 'login' | 'none';
+type UpdateState = 'current' | 'updated' | 'unreachable' | 'login' | 'kids' | 'none';
 interface UpdateMessage {
   type: 'app-update';
   state: UpdateState;
@@ -224,6 +224,11 @@ function onMessage(e: MessageEvent): void {
     return;
   }
   answered();
+  if (m.state === 'kids') {
+    // this device is signed in as a child now: the copy of the app kept here is not for it
+    location.replace('/kids.html');
+    return;
+  }
   if (m.state === 'login') {
     // back to the password page, but not out of a video that plays from this device
     if (canReload()) location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);

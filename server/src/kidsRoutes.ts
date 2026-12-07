@@ -1,0 +1,413 @@
+/**
+ * Kids mode: where the videos come from, and the routes of the kids page (/api/kids/, open to a
+ * device signed in with the kids password) and of the Parental controls page (/api/parent/kids,
+ * parents only; auth.ts keeps a kids device out of everything that is not listed there).
+ *
+ * Sources (YouTube only): the newest videos of every approved channel, and - in mode "screened" -
+ * the results of the parent's search words. Each list is read by yt-dlp / YouTube's search in the
+ * background, one at a time, kept three hours (on disk too: a restart shows the rows at once) and
+ * served older than that while a fresh one is read. Every video of a list then goes through
+ * decide() (kids.ts): allowed ones are offered, undecided ones are put in line for the AI
+ * (kidsScreen.ts) and offered once they have a verdict.
+ *
+ * The check is made again when a video is played: /api/kids/play answers only for a video that is
+ * allowed under the rules as they are at that moment, and hands out its files together with the
+ * parts to skip. A child cannot ask for an arbitrary video id: only videos the server itself listed
+ * or a parent approved are known.
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { KidsChannel, KidsChannelRequest, KidsHomeResponse, KidsMeResponse, KidsParentState, KidsPlayResponse, KidsRow, KidsRulesPatch, KidsVideo, KidsVideoRequest, KidsVideoResponse, KidsWatchedRequest } from '../../shared/kids';
+import type { FeedItem } from '../../shared/types';
+import { isSitePassword, requestRole, sitePasswordOn } from './auth';
+import { sharedJob } from './jobs';
+import { decide, findWord, kidsChannelRecords, kidsCounts, kidsFailed, kidsHistory, kidsPasswordSet, kidsReview, kidsRules, knownVideo, learnChannel, noteRuleBlock, noteWatched, parseChannelRef, patchRules, rememberVideo, sameChannel, setChannel, setKidsPassword, setParentVerdict, type KidsCandidate } from './kids';
+import { GeminiError, geminiConfigured } from './kidsGemini';
+import { enqueue, kidsAiStatus, screenNow, screenWaiting } from './kidsScreen';
+import { entryToFeedItem, resolveYouTube, searchYouTube, youTubeVideoId, YouTubeError } from './youtube';
+import { playerAnswerRaw } from './youtubePlayer';
+import { ytdlpInfo } from './ytdlp';
+
+/** Videos read per channel */
+const PER_CHANNEL = 24;
+const FRESH_MS = 3 * 60 * 60 * 1000;
+const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+/** A source is asked for again (which serves the kept list and refreshes a stale one) this long after the last ask */
+const REASK_MS = 20 * 60 * 1000;
+const LIST_TIMEOUT_MS = 60_000;
+const ROW_MAX = 24;
+
+let log: (m: string) => void = () => undefined;
+
+interface Source {
+  key: string;
+  title: string;
+  kind: 'channel' | 'search';
+  channel?: KidsChannel;
+  q?: string;
+}
+
+interface Listing {
+  items: KidsCandidate[];
+  askedAt: number;
+  error?: string;
+}
+
+const listings = new Map<string, Listing>();
+const queue: Source[] = [];
+let loadingNow: string | undefined;
+/** Every video a list named, by id: what /api/kids/play may be asked for */
+const listed = new Map<string, KidsCandidate>();
+
+const toCandidate = (it: FeedItem): KidsCandidate => ({ id: it.id, title: it.desc || it.id, channel: it.author?.nickname, channelId: it.author?.id, handle: it.author?.uniqueId, duration: it.duration });
+
+const channelUrl = (c: { id?: string; handle?: string }): string => (c.id ? `https://www.youtube.com/channel/${c.id}/videos` : `https://www.youtube.com/@${encodeURIComponent(c.handle || '')}/videos`);
+
+interface ChannelListing {
+  channel: { id?: string; handle?: string; name?: string };
+  items: KidsCandidate[];
+}
+
+/** A channel's newest videos, and what the listing says the channel is (its id, @handle and name). */
+async function readChannel(c: { id?: string; handle?: string }): Promise<ChannelListing> {
+  const json = await ytdlpInfo({ url: channelUrl(c), flat: true, playlistItems: `1-${PER_CHANNEL}` }, LIST_TIMEOUT_MS);
+  const handle = typeof json?.uploader_id === 'string' && json.uploader_id.startsWith('@') ? json.uploader_id.slice(1) : c.handle;
+  const channel = { id: typeof json?.channel_id === 'string' ? json.channel_id : c.id, handle, name: typeof json?.channel === 'string' ? json.channel : typeof json?.uploader === 'string' ? json.uploader : undefined };
+  const items: KidsCandidate[] = [];
+  for (const e of Array.isArray(json?.entries) ? json.entries : []) {
+    const it = entryToFeedItem(e);
+    if (!it || items.some((x) => x.id === it.id)) continue;
+    // a channel's own listing does not repeat the channel on every entry: these are its videos
+    items.push({ ...toCandidate(it), channel: channel.name || it.author?.nickname, channelId: channel.id, handle: channel.handle });
+  }
+  return { channel, items };
+}
+
+function sources(): Source[] {
+  const r = kidsRules();
+  const out: Source[] = r.approvedChannels.map((c) => ({ key: `kids-ch-${c.id || `@${(c.handle || '').toLowerCase()}`}`, title: c.name, kind: 'channel' as const, channel: c }));
+  if (r.mode === 'screened') for (const q of r.searches) out.push({ key: `kids-q-${q.toLowerCase()}`, title: q, kind: 'search', q });
+  return out;
+}
+
+async function load(s: Source): Promise<void> {
+  const prev = listings.get(s.key);
+  try {
+    const items = await sharedJob<KidsCandidate[]>(
+      s.key,
+      async () => {
+        if (s.kind === 'channel') {
+          const res = await readChannel(s.channel!);
+          learnChannel(res.channel);
+          return res.items;
+        }
+        const res = await searchYouTube(s.q!, 0, log);
+        return res.items.map(toCandidate);
+      },
+      { freshMs: FRESH_MS, keepMs: KEEP_MS, persist: true, log },
+    );
+    listings.set(s.key, { items, askedAt: Date.now() });
+    for (const v of items) listed.set(v.id, v);
+  } catch (e) {
+    const error = (e as Error).message || String(e);
+    log(`kids: ${s.kind} "${s.title}" could not be listed (${error.slice(0, 200)})`);
+    listings.set(s.key, { items: prev?.items || [], askedAt: Date.now(), error });
+  }
+}
+
+async function runQueue(): Promise<void> {
+  if (loadingNow) return;
+  for (;;) {
+    const s = queue.shift();
+    if (!s) break;
+    loadingNow = s.key;
+    try {
+      await load(s);
+    } finally {
+      loadingNow = undefined;
+    }
+  }
+}
+
+/** Queues every source that was never read or not asked for lately. Returns how many lists are still to come. */
+function refreshSources(): number {
+  const now = Date.now();
+  const all = sources();
+  const keys = new Set(all.map((s) => s.key));
+  for (const k of [...listings.keys()]) if (!keys.has(k)) listings.delete(k);
+  for (const s of all) {
+    const l = listings.get(s.key);
+    if ((!l || now - l.askedAt > REASK_MS) && loadingNow !== s.key && !queue.some((q) => q.key === s.key)) queue.push(s);
+  }
+  void runQueue();
+  return all.filter((s) => !listings.has(s.key)).length;
+}
+
+/** The videos of a list a child may see now; undecided ones go in line for the AI. */
+function allowedOf(items: KidsCandidate[], screen: boolean): KidsVideo[] {
+  const out: KidsVideo[] = [];
+  for (const v of items) {
+    const d = decide(v);
+    if (d.state === 'allow') out.push(publicVideo(v));
+    else if (d.state === 'wait') {
+      if (screen) enqueue(v);
+    } else if (!d.silent) noteRuleBlock(v, d.verdict.reason);
+  }
+  return out;
+}
+
+const publicVideo = (v: KidsVideo): KidsVideo => ({ id: v.id, title: v.title, channel: v.channel, channelId: v.channelId, handle: v.handle, duration: v.duration, cover: `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg` });
+
+function home(): KidsHomeResponse {
+  const r = kidsRules();
+  const loading = refreshSources();
+  const rows: KidsRow[] = [];
+  const perSource: KidsVideo[][] = [];
+  for (const s of sources()) {
+    const items = allowedOf(listings.get(s.key)?.items || [], true).slice(0, ROW_MAX);
+    if (!items.length) continue;
+    perSource.push(items);
+    rows.push({ title: s.title, items });
+  }
+  // single videos a parent approved that no row shows
+  const shown = new Set(rows.flatMap((x) => x.items.map((v) => v.id)));
+  const picked = kidsReview(400)
+    .filter((e) => e.by === 'parent' && e.verdict === 'allow' && !shown.has(e.id))
+    .map((e) => publicVideo(e.video))
+    .slice(0, ROW_MAX);
+  if (picked.length) {
+    perSource.push(picked);
+    rows.push({ title: 'Picked for you', items: picked });
+  }
+  // "Watch again": what was played before and is still allowed
+  const again = kidsHistory()
+    .filter((h) => decide(listed.get(h.video.id) || h.video).state === 'allow')
+    .slice(0, 12)
+    .map((h) => publicVideo(h.video));
+  // a mix on top: two from each row in turn, the ones not watched yet first
+  const watched = new Set(kidsHistory().map((h) => h.video.id));
+  const mix: KidsVideo[] = [];
+  for (let i = 0; mix.length < ROW_MAX && perSource.some((l) => l.length > i); i += 2) {
+    for (const l of perSource) for (const v of l.slice(i, i + 2)) if (!mix.some((x) => x.id === v.id)) mix.push(v);
+  }
+  mix.sort((a, b) => Number(watched.has(a.id)) - Number(watched.has(b.id)));
+  const top: KidsRow[] = [];
+  if (rows.length > 1 && mix.length) top.push({ title: 'For you', items: mix.slice(0, ROW_MAX) });
+  if (again.length) top.push({ title: 'Watch again', items: again });
+  const all = [...top, ...rows];
+  let notice: string | undefined;
+  if (!all.length && !loading) {
+    if (!r.approvedChannels.length && !(r.mode === 'screened' && r.searches.length)) notice = 'No channels are approved yet. A parent can add some under Parental controls.';
+    else if (screenWaiting().length) notice = 'Videos are being checked. They appear here as soon as they are ready.';
+    else notice = 'Nothing to show right now.';
+  }
+  return { rows: all, waiting: screenWaiting().length, loading, notice, allowSearch: r.allowSearch };
+}
+
+/** A video's details by its id: what a list or an earlier lookup knows, else YouTube's player answer. */
+async function videoById(id: string): Promise<KidsCandidate> {
+  const known = listed.get(id) || knownVideo(id);
+  try {
+    const json = await playerAnswerRaw(id, log);
+    const vd = json?.videoDetails || {};
+    if (vd.videoId === id) {
+      return {
+        id,
+        title: typeof vd.title === 'string' && vd.title ? vd.title : known?.title || id,
+        channel: typeof vd.author === 'string' ? vd.author : known?.channel,
+        channelId: typeof vd.channelId === 'string' ? vd.channelId : known?.channelId,
+        handle: known?.handle,
+        duration: Number(vd.lengthSeconds) > 0 ? Number(vd.lengthSeconds) : known?.duration,
+        desc: typeof vd.shortDescription === 'string' ? vd.shortDescription : undefined,
+        tags: Array.isArray(vd.keywords) ? vd.keywords.filter((k: unknown) => typeof k === 'string').slice(0, 40) : undefined,
+      };
+    }
+  } catch (e) {
+    log(`kids: details of ${id} could not be read (${(e as Error).message})`);
+  }
+  return known || { id, title: id };
+}
+
+const videoIdOf = (ref: unknown): string | undefined => {
+  const s = String(ref || '').trim();
+  return /^[\w-]{11}$/.test(s) ? s : youTubeVideoId(s);
+};
+
+function parentState(): KidsParentState {
+  // What the kids screen would show is worked out here too: a parent who adds a channel or a search
+  // word sets the lists and the AI to work at once, not only when a child next opens the screen.
+  const loading = home().loading;
+  return {
+    rules: kidsRules(),
+    passwordSet: kidsPasswordSet(),
+    sitePassword: sitePasswordOn(),
+    ai: kidsAiStatus(),
+    loading,
+    review: kidsReview(),
+    waiting: screenWaiting(),
+    failed: kidsFailed(),
+    history: kidsHistory().slice(0, 100),
+    channels: kidsChannelRecords(),
+    counts: kidsCounts(),
+  };
+}
+
+export function registerKids(app: FastifyInstance, limit: { config: { rateLimit: { max: number; timeWindow: string } } }): void {
+  log = (m) => app.log.info({ what: 'kids' }, m);
+
+  // ---- the kids page (a kids device or a parent)
+  app.get('/api/kids/me', async (req): Promise<KidsMeResponse> => ({ role: requestRole(req) === 'kid' ? 'kid' : 'parent' }));
+
+  app.get('/api/kids/home', async (_req, reply): Promise<KidsHomeResponse> => {
+    reply.header('cache-control', 'no-store');
+    return home();
+  });
+
+  app.post<{ Body: { id?: string; ahead?: boolean } }>('/api/kids/play', limit, async (req, reply) => {
+    const id = videoIdOf(req.body?.id);
+    const v = id ? listed.get(id) || knownVideo(id) : undefined;
+    if (!id || !v) return reply.code(404).send({ error: 'This video is not available' });
+    const d = decide(v);
+    if (d.state !== 'allow') return reply.code(403).send({ error: d.state === 'wait' ? 'This video is still being checked' : 'This video is not available' });
+    try {
+      const res = await resolveYouTube(`https://www.youtube.com/watch?v=${id}`, log, undefined, undefined, { ahead: req.body?.ahead === true });
+      rememberVideo({ ...v, duration: v.duration || res.duration });
+      const out: KidsPlayResponse = { ...res, skips: d.verdict.skips || [] };
+      return out;
+    } catch (e) {
+      const err = e as Error;
+      req.log.warn({ err: err.message, id }, 'kids play failed');
+      return reply.code(e instanceof YouTubeError ? e.status : 502).send({ error: err.message });
+    }
+  });
+
+  app.post<{ Body: KidsWatchedRequest }>('/api/kids/watched', async (req, reply) => {
+    const id = videoIdOf(req.body?.id);
+    const v = id ? listed.get(id) || knownVideo(id) : undefined;
+    if (!v || decide(v).state !== 'allow') return reply.code(404).send({ error: 'Unknown video' });
+    noteWatched(v, Number(req.body?.seconds) || 0);
+    return { ok: true };
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/api/kids/search', limit, async (req, reply) => {
+    const r = kidsRules();
+    const q = String(req.query.q || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!r.allowSearch) return reply.code(403).send({ error: 'Search is turned off' });
+    if (!q) return { items: [], waiting: 0 };
+    // a search for a blocked word finds nothing (and is not sent to YouTube)
+    if (findWord(q, r.blockedWords)) return { items: [], waiting: 0 };
+    try {
+      const res = await searchYouTube(q, 0, log);
+      const items = res.items.map(toCandidate);
+      for (const v of items) listed.set(v.id, v);
+      const before = screenWaiting().length;
+      const allowed = allowedOf(items, r.mode === 'screened');
+      return { items: allowed, waiting: Math.max(0, screenWaiting().length - before) };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  // ---- Parental controls (parents only; auth.ts already keeps kids devices out of /api/parent/)
+  const parentOnly = (req: FastifyRequest, reply: FastifyReply): boolean => {
+    if (requestRole(req) === 'parent') return true;
+    void reply.code(403).send({ error: 'Parents only' });
+    return false;
+  };
+
+  app.get('/api/parent/kids', async (req, reply) => {
+    if (!parentOnly(req, reply)) return reply;
+    reply.header('cache-control', 'no-store');
+    return parentState();
+  });
+
+  app.post<{ Body: KidsRulesPatch }>('/api/parent/kids/rules', async (req, reply) => {
+    if (!parentOnly(req, reply)) return reply;
+    patchRules(req.body || {});
+    return parentState();
+  });
+
+  app.post<{ Body: { password?: string } }>('/api/parent/kids/password', limit, async (req, reply) => {
+    if (!parentOnly(req, reply)) return reply;
+    try {
+      if (await isSitePassword(String(req.body?.password || ''))) return reply.code(400).send({ error: 'The kids password must be different from your own password' });
+      await setKidsPassword(String(req.body?.password || ''));
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+    req.log.info(kidsPasswordSet() ? 'kids password set' : 'kids password removed');
+    return parentState();
+  });
+
+  app.post<{ Body: KidsChannelRequest }>('/api/parent/kids/channel', limit, async (req, reply) => {
+    if (!parentOnly(req, reply)) return reply;
+    const b = req.body || ({} as KidsChannelRequest);
+    if (!['approve', 'block', 'remove'].includes(b.action)) return reply.code(400).send({ error: 'action must be approve, block or remove' });
+    let ch: { id?: string; handle?: string; name?: string } | undefined = b.channel && (b.channel.id || b.channel.handle) ? b.channel : undefined;
+    const ref = String(b.ref || '').trim();
+    if (!ch && ref) {
+      ch = parseChannelRef(ref);
+      if (!ch) {
+        // a video's address: its channel is meant
+        const id = videoIdOf(ref);
+        if (id) {
+          const v = await videoById(id);
+          if (v.channelId || v.handle) ch = { id: v.channelId, handle: v.handle, name: v.channel };
+        }
+      }
+    }
+    if (!ch) return reply.code(400).send({ error: 'Enter a channel as @name, its address, or the address of one of its videos' });
+    if (b.action !== 'remove') {
+      // Read the channel once: it proves the channel exists, and names its id, @handle and title
+      // (a list entry with both is matched whichever of the two a video carries).
+      const already = [...kidsRules().approvedChannels, ...kidsRules().blockedChannels].find((c) => sameChannel(c, ch!));
+      if (!already?.id || !already?.handle || !ch.name) {
+        try {
+          const res = await readChannel(ch);
+          ch = { id: res.channel.id || ch.id, handle: res.channel.handle || ch.handle, name: res.channel.name || ch.name };
+          for (const v of res.items) listed.set(v.id, v);
+        } catch (e) {
+          const msg = (e as Error).message || String(e);
+          if (/does not exist|not found|404/i.test(msg)) return reply.code(404).send({ error: `That channel was not found on YouTube` });
+          // YouTube did not answer: the channel goes on the list as given, and learns the rest with its first listing
+          log(`kids: channel ${ch.handle || ch.id} could not be read while adding it (${msg.slice(0, 160)})`);
+        }
+      }
+    }
+    if (!setChannel(b.action, ch)) return reply.code(400).send({ error: 'That is not a YouTube channel' });
+    req.log.info({ channel: ch.handle || ch.id, action: b.action }, 'kids channel list changed');
+    return parentState();
+  });
+
+  app.post<{ Body: KidsVideoRequest }>('/api/parent/kids/video', limit, async (req, reply) => {
+    if (!parentOnly(req, reply)) return reply;
+    const b = req.body || ({} as KidsVideoRequest);
+    const id = videoIdOf(b.ref);
+    if (!id) return reply.code(400).send({ error: 'Enter the address of a YouTube video' });
+    if (!['approve', 'block', 'clear', 'screen'].includes(b.action)) return reply.code(400).send({ error: 'action must be approve, block, clear or screen' });
+    const v = await videoById(id);
+    listed.set(id, v);
+    const video = publicVideo(v);
+    if (b.action !== 'screen') {
+      const verdict = setParentVerdict(v, b.action);
+      const out: KidsVideoResponse & { state: KidsParentState } = { video, verdict, state: parentState() };
+      return out;
+    }
+    if (!geminiConfigured()) return reply.code(503).send({ error: 'The AI is not set up on this server (GEMINI_API_KEY)' });
+    try {
+      const res = await screenNow(v);
+      const out: KidsVideoResponse & { state: KidsParentState } = { video, verdict: res.verdict, note: res.note, state: parentState() };
+      return out;
+    } catch (e) {
+      const err = e as Error;
+      req.log.warn({ err: err.message, id }, 'kids screening on request failed');
+      return reply.code(e instanceof GeminiError && e.kind === 'limit' ? 429 : 502).send({ error: err.message });
+    }
+  });
+}
+
+/** Tests: forget every list. */
+export function resetKidsSources(): void {
+  listings.clear();
+  listed.clear();
+  queue.length = 0;
+}

@@ -53,6 +53,16 @@ which draws on a `<canvas>`. No `<video>` element is on screen, in the feeds, th
 Live TV. (One exception: fullscreen in the Library on an iPhone hands the stored file to the
 system player and returns to the canvas afterwards.)
 
+**Kids mode is the other exception** (`kids.html`, for TVs and iPads; built 2026-12-07): it does
+not use `FeedPlayer` at all. A plain `<video>` element is on screen, fed through Media Source
+Extensions by [`client/src/kids/msePlayer.ts`](client/src/kids/msePlayer.ts): YouTube's
+picture-only H.264 file and its AAC sound file each get a `SourceBuffer`; the player reads each
+file's head (`moov` + `sidx`) through the relay, then appends media segments by `Range` requests,
+30 s ahead of the playhead, and drops what lies well behind it (20 to 40 s are kept). A seek goes through the
+`sidx` index. Safari's `ManagedMediaSource` is used where `MediaSource` does not exist (iPhone).
+The TV's own decoder does the work, which is what a television is good at; see
+[Kids mode](#kids-mode-parental-controls-youtube-only).
+
 | Step | What happens | Where |
 |---|---|---|
 | Bytes | `Mp4Demuxer` reads an MP4 from `fetch()` with `Range` (a URL), from `Blob.slice()` (a Library file), or from the media cache's copy of the file's head and then the network. mp4box.js parses it; fragmented files (YouTube) seek through their `sidx` index. Reading pauses above 600 queued video or 1,500 audio samples | `client/src/media/demuxer.ts` |
@@ -96,6 +106,7 @@ through the server's `/api/media/:id` (`server/src/proxy.ts`).
 | **Facebook** | **Reels**: public Pages' `/reels/` tabs over plain HTTPS, kept in a catalog. **For You**: the `FBUnifiedVideoContainerQuery` GraphQL query with the saved cookies. No browser | Progressive MP4s named in the same data: HD (720p) and SD (360p) | Direct, relay as fallback |
 | **Live TV** | Channel lists from M3U playlists and Xtream accounts, kept (encrypted) on the server | The server opens the stream; an ffmpeg recorder copies the picture, re-encodes the sound to AAC and writes fragmented MP4 segments, the last 30 minutes of them | `/api/livetv/live/:key/stream.mp4`: the recording as one endless MP4 |
 | **Video Library** | Saved links in the server's `library.json` | The device's own copy in IndexedDB (8 MB parts), or the server's copy converted to MP4 | Read from the device, or `/api/library/file/:id` |
+| **Kids mode** (YouTube only) | The newest 24 videos of every channel a parent approved (yt-dlp's flat listing), and, when the parent chose "plus screened videos", YouTube's search results for the parent's search words. Each list is kept 3 h. Every video then passes the rules (`server/src/kids.ts`); what the rules cannot settle waits for the AI (`kidsScreen.ts`) and is hidden until then | The same YouTube lookup as the YouTube app (`POST /api/kids/play`, which checks the rules again and adds the parts to skip) | Always the relay, into a plain `<video>` through Media Source Extensions |
 
 On the server, a feed is filled into a stock (`server/src/reservoir.ts`) rather than inside a
 request, and an item leaves the stock once all its play URLs are within 2 minutes of expiring. Search results,
@@ -182,6 +193,7 @@ server/   Fastify 4 + TypeScript (Node 16 compatible)
   src/ssrf.ts                     https-only, host allowlist, private-IP rejection
   src/tests/run.ts                executable checks (offline + live network); activity.ts, mirror.ts, youtubeAvatar.ts are its offline parts
 shared/types.ts                   API types shared by both sides (FeedItem, MediaFormat, the platforms' categories)
+shared/kids.ts                    kids mode: the rules, verdicts and the kids / parent API
 shared/livetvHealth.ts            a Live TV stream's last tries and its good / weak / bad rating
 shared/mirror.ts                  the Mirror wire protocol (mirror/1), shared with the viewer, the sender page and (as Swift) the iPhone app
 research/                         the Python probes used to measure TikTok CDN behaviour (+ redacted results)
@@ -251,6 +263,15 @@ that file, and a new password signs every browser out). `APP_PASSWORD_HASH=off` 
 password off. The cookie is signed with a secret the server generates on first start and keeps in
 `cookie-secret` next to the TikTok profile directory (`APP_COOKIE_SECRET` or
 `APP_COOKIE_SECRET_FILE` override it); the hash alone, which is public, cannot mint a cookie.
+A second password, the **kids password**, is set on the Parental controls page (its scrypt hash is
+kept in `kids.json`, not in the repository). Typed on the same login page, it signs the device in
+as a child: the cookie then carries a kids token, and the server lets that device reach only the
+kids page, its scripts, `/api/kids/…` and the media relay. Everything else answers 403 or leads
+back to the kids page (the list of what a child may reach is in `auth.ts`; a route added later is
+closed to a child by default). The site password on the login page turns the device back into a
+parent's. A new kids password signs every kids device out. See
+[Kids mode](#kids-mode-parental-controls-youtube-only).
+
 Behind a reverse proxy on the same host (Caddy) the per-visitor limits use `X-Forwarded-For`
 (`TRUST_PROXY`, default `loopback`). The cookie goes to the same origin only, so a client on
 another origin (GitHub Pages, `?api=`) cannot use a password-protected server. The IIS handler
@@ -826,7 +847,7 @@ comes next:
 ## Launcher and platforms
 
 **`/`** (`home.html`) is an iPad-style home screen: one icon per platform (TikTok, YouTube, Instagram, Facebook) plus the
-Video Library and the lab player, a dock, and a zoom-from-icon animation into `feed.html?platform=…`; the feed's Home
+Video Library, Kids (the Parental controls of [kids mode](#kids-mode-parental-controls-youtube-only)) and the lab player, a dock, and a zoom-from-icon animation into `feed.html?platform=…`; the feed's Home
 button (top left) zooms back. A green badge on an icon means that platform is signed in on the
 server (for Instagram after a server start: a sign-in is *saved* there; Instagram itself is only
 asked once the app is opened, see [Instagram](#instagram)). The page has a web-app manifest, so it can be added to a phone's or tablet's home screen
@@ -1216,6 +1237,114 @@ channel. Settings opens by itself on a first visit without providers.
 
 Not done: Xtream VOD / series (live channels only), catch-up / timeshift, DASH playback (dash.js
 would add it), recording.
+
+## Kids mode (parental controls, YouTube only)
+
+Built 2026-12-07. Two pages: **`kids.html`**, the screen a child uses on a TV or an iPad, and
+**`parent.html`**, the Parental controls, opened from the home screen's **Kids** icon. YouTube is
+the only source. The server decides what a child may see; the kids page only shows what it is given.
+
+**What was tried, and where.** On the PC, in a desktop browser, against a test server with its own
+passwords: approving a channel, its row on the kids screen, playback (720p with sound), seeking,
+the remote's keys sent from a keyboard, the AI check of one video and of a search word's results
+with the real Gemini key, the jump over the marked parts, the kids sign-in and what a kids device
+is refused. **Not tried: a real Samsung TV, an iPad, the VM** (the VM has no `GEMINI_API_KEY` yet).
+
+### Signing a device in as a child
+
+Set a kids password on the Parental controls page. On the child's device open the site and type
+that password instead of your own: the device lands on `kids.html` and stays there (see
+[Site password](#site-password)). "Parents" on the kids screen asks for your password. Without a
+site password (`APP_PASSWORD_HASH=off`) there is no kids sign-in: every device is a parent's.
+
+### What decides whether a video is shown
+
+In this order, cheapest first (`decide()` in `server/src/kids.ts`); the first rule that applies wins:
+
+| # | Rule | Costs |
+|---|---|---|
+| 1 | The parent approved or blocked this one video | nothing |
+| 2 | Its channel is blocked; or a blocked word is in its title, description, tags or channel name (whole words, any case); or it is longer than the longest video allowed | nothing |
+| 3 | Its channel is approved (the whitelist): shown without a check. If a parent had the AI check that very video and it found something, that finding stands | nothing |
+| 4 | "Approved channels only" is chosen: everything else is hidden | nothing |
+| 5 | The AI has already judged it under the current list of things to check | nothing (kept in `kids.json`) |
+| 6 | Its channel earned trust: its last 10 checked videos were all fine. Then only 1 in 5 of its videos is checked (which ones is fixed by the video id). One flagged video ends the trust | nothing for 4 in 5 |
+| 7 | Otherwise it waits for the AI and is hidden until it has a verdict | one AI check |
+
+A video that cannot be checked (the AI is not set up, Google's limit is reached, three failed tries)
+stays hidden: the design fails closed. `POST /api/kids/play` runs the same decision again at the
+moment of playing, and answers only for videos the server itself listed or a parent approved.
+
+### The AI check (`server/src/kidsScreen.ts`, `kidsGemini.ts`)
+
+Google Gemini on the free tier, the same setup as FitnessPro: `GEMINI_API_KEY` in the environment
+(the git-ignored `.env`), models tried in order `gemini-3.5-flash`, `gemini-3.1-flash-lite`,
+`gemini-3.8-flash` (`GEMINI_MODELS` replaces the list), JSON answers by schema, temperature 0.
+On the Google VM the key comes from the instance metadata key `gemini-api-key` (*Edit → Metadata*,
+then Reset), or from a `GEMINI_API_KEY=` line added by hand to `/etc/streamanywhere.env`;
+`deploy/gcp/setup-vm.sh` keeps either across redeploys. The key is never in the repository.
+
+- **Captions first.** The server reads the video's captions (the player answer's caption track,
+  `fmt=json3`) and sends the timed lines of up to 6 videos in one request, with the parent's
+  sentences ("Things my child should not see"), the child's age and, if switched on, a baseline
+  (sexual content, graphic violence, drugs, heavy swearing). The answer per video: allow, block,
+  or allow with parts to skip (start and end in seconds, and why).
+- **Watching, when captions are not enough.** A video without usable captions is given to Gemini
+  as its YouTube address, one per request; Gemini then looks at the picture and the sound. This is
+  the case for every video YouTube marks "made for kids" (they come without captions for the
+  server), and for music. Google's free tier allows 8 hours of video a day; `KIDS_VIDEO_MINUTES`
+  (default 420) is where the server stops for the day.
+- **Skips** are widened by 1.5 s on each side and joined when they touch. A video with more than
+  40 % skipped is blocked instead.
+- **Limits.** A 429 from Google pauses the queue for the time Google names, or until midnight
+  Pacific for a daily limit; the Parental controls page says so.
+- Changing the list of things to check (or the age, or the baseline) makes every earlier AI verdict
+  stale: videos are checked again when they come up.
+
+Measured on the PC (2026-12-07): a captions request took 10 to 20 s (one video, or three
+together); watching a 2 to 4 minute video took 8 to 22 s, once 80 s when the first model did not
+answer and the next one took over. With videos over 6 minutes left out, the 10 remaining results
+of one search word were settled in about 3 minutes: 8 requests, 14 minutes of video watched.
+
+**The AI is not a guarantee.** In a probe it allowed a music video against the rule "people
+dancing in a bar". It reads and watches well, and it also misses things. The whitelist and the
+blocked words are the reliable part; "Approved channels only" uses nothing else.
+
+### The kids screen (`client/kids.html`, `client/src/kids/`)
+
+Rows of large tiles: "For you" (a mix), "Watch again", one row per approved channel, one per search
+word, "Picked for you" (single videos a parent approved). Everything works with a remote's arrows,
+OK and Back (Samsung's key codes for Back, Play, Pause, Rewind and Forward are handled), with touch
+and with a mouse. In the player, Left and Right move 10 s, OK pauses, Back closes; the parts to
+skip are dark on the progress bar and "Skipped a part" shows when one is jumped. At the end of a
+video the next one of its row plays. Search appears only when the parent allows it, and shows only
+allowed videos. One line at the bottom says what is being waited for.
+
+The page's script is written in old syntax (no `?.`, no `??`) and its CSS avoids newer features,
+because TV browsers are old. It still needs a browser with JavaScript modules and Media Source
+Extensions: Samsung TVs from about 2019 on (Tizen 5.0). A 2017 or 2018 model will show an empty page.
+
+### The Parental controls (`client/parent.html`, `client/src/parent/`)
+
+The kids password; what is shown (approved channels only, or plus screened videos); the child's
+age; the longest video; channels to approve or block (typed as `@name`, a channel's address, or
+the address of one of its videos); blocked words; the things the child should not see; search
+words; one video to approve, block or have checked now; the AI's state (requests and minutes of
+video today, what is waiting, a pause and its reason); and the lists: blocked and shortened videos
+with the reason and the parts, videos that could not be checked, videos waiting, what was watched,
+and each channel's record. Every video in a list can be approved or blocked, and its channel too.
+
+### Server pieces
+
+`server/src/kids.ts` (rules, verdicts, history, the kids password: one JSON file, `kids.json`
+beside the other data, `KIDS_FILE` overrides the path), `kidsScreen.ts` (captions, the queue, the
+prompts), `kidsGemini.ts` (the Gemini calls, the daily counts), `kidsRoutes.ts` (the lists and the
+routes `/api/kids/…` and `/api/parent/kids…`), `shared/kids.ts` (types). Checks: section 2k of
+`npm test` (offline).
+
+Not built: time limits and bedtimes, more than one child profile, the Library or other apps in
+kids mode, a packaged Samsung (Tizen) app (the TV's browser is used), YouTube's own age labels as
+a rule.
 
 ## YouTube (guest mode)
 

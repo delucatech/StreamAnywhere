@@ -69,6 +69,9 @@ async function timedFetch(url, ms, init) {
 /** Sent to the site's login page: the password cookie is missing or has expired. */
 const isLogin = (res) => res.redirected && pathOf(res.url) === '/login';
 
+/** Sent to the kids screen: this device is signed in with the kids password (the server lets it reach nothing else). */
+const isKids = (res) => res.redirected && pathOf(res.url) === '/kids.html';
+
 /** One file of a version, or an error that says what was wrong with it. */
 async function download(path, init) {
   const res = await timedFetch(path, FILE_TIMEOUT_MS, init);
@@ -184,6 +187,7 @@ async function forget(c) {
  *                changed, changedAt: when - a page loaded before that shows the older copy)
  *   unreachable  the server did not answer, or a download failed (detail says what); the copy in use is unchanged
  *   login        the site password cookie is gone
+ *   kids         the device is signed in as a child (kids mode): the copy kept here was deleted
  *   none         the server has no version file
  */
 async function runCheck() {
@@ -197,6 +201,11 @@ async function runCheck() {
   const cur = await installed(c);
   const have = cur ? cur.version : undefined;
   if (isLogin(res)) return { state: 'login', version: have };
+  if (isKids(res)) {
+    // the pages kept here belong to a parent's device: they go, and the open page is sent to the kids screen
+    await forget(c);
+    return { state: 'kids' };
+  }
   if (res.status === 404) {
     await forget(c);
     return { state: 'none' };

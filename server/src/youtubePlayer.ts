@@ -384,6 +384,20 @@ export async function playerInfoDirect(videoId: string, log: (m: string) => void
   return { info, requests: answer.requests, client: client.name };
 }
 
+/**
+ * The player answer as YouTube sent it, playable or not (the kids screening reads the description,
+ * the tags and the caption tracks: kidsScreen.ts). An unplayable video still names its details; a
+ * "made for kids" one answers UNPLAYABLE here and lists no captions. Honours the rest after a refusal.
+ */
+export async function playerAnswerRaw(videoId: string, log: (m: string) => void): Promise<any> {
+  if (rest && Date.now() < rest.until) throw new DirectPlayerError(`${rest.reason} (refused with every visitor id; next direct try in ${Math.ceil((rest.until - Date.now()) / 60_000)} min)`, 'refused');
+  try {
+    return (await ask(videoId, playerClient(), log)).json;
+  } catch (e) {
+    throw e instanceof DirectPlayerError ? e : new DirectPlayerError((e as Error).message || String(e), 'network');
+  }
+}
+
 // ---------------------------------------------------------------- status
 
 const stats = { direct: 0, fallback: 0, lastFallback: undefined as { at: string; reason: string } | undefined };

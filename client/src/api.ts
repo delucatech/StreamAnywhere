@@ -141,6 +141,14 @@ function toLoginOn401(res: Response, body?: unknown): void {
   if (res.status === 401 && !apiBase && (body === undefined || typeof login === 'string')) location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
 }
 
+/**
+ * This device was signed in as a child (kids mode) while a page of the main app was open or kept on
+ * the device: the server refuses everything here (403 with `kids`), and the kids screen is where it belongs.
+ */
+function toKidsOn403(res: Response, body: unknown): void {
+  if (res.status === 403 && !apiBase && (body as { kids?: unknown } | null | undefined)?.kids === true) location.replace('/kids.html');
+}
+
 /** The caller gave up (ApiError 499): the fetch was aborted through the `signal` it passed. */
 export const CANCELLED = 499;
 export const isCancelled = (e: unknown): boolean => e instanceof ApiError && e.status === CANCELLED;
@@ -196,6 +204,7 @@ async function post<T>(path: string, body: unknown, timeoutMs?: number, signal?:
     json = text;
   }
   toLoginOn401(res, json ?? null);
+  toKidsOn403(res, json);
   if (!res.ok) {
     const msg = (json as { error?: string })?.error || `${res.status} ${res.statusText}`;
     throw new ApiError(msg, res.status, json);
@@ -221,6 +230,7 @@ async function getJson<T>(path: string, timeoutMs?: number, signal?: AbortSignal
     waited?.();
   }
   toLoginOn401(res);
+  toKidsOn403(res, json);
   if (!res.ok) throw new ApiError((json as { error?: string })?.error || `${res.status} ${res.statusText}`, res.status, json);
   return json as T;
 }

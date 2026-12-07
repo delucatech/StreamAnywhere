@@ -93,6 +93,10 @@ export default defineConfig(({ mode }) => {
         target: env.VITE_API_TARGET || 'http://localhost:8787',
         changeOrigin: true,
       },
+      '/logout': {
+        target: env.VITE_API_TARGET || 'http://localhost:8787',
+        changeOrigin: true,
+      },
     },
   },
   build: {
@@ -112,6 +116,9 @@ export default defineConfig(({ mode }) => {
         livetv: path.resolve(__dirname, 'livetv.html'),
         mirror: path.resolve(__dirname, 'mirror.html'),
         mirrorSend: path.resolve(__dirname, 'mirror-send.html'),
+        // kids mode: the kids screen (TVs, iPads) and its Parental controls
+        kids: path.resolve(__dirname, 'kids.html'),
+        parent: path.resolve(__dirname, 'parent.html'),
       },
     },
   },

@@ -1,0 +1,313 @@
+/*
+ * Kids mode (kids.html): made to be read from a sofa and driven by a remote's arrow keys.
+ * Kept to CSS that TV browsers a few years old know: no flex gap, no aspect-ratio, no inset, no clamp().
+ */
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+.kids-body {
+  background: #101426;
+  color: #f2f4ff;
+  font: 18px/1.35 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+.hidden {
+  display: none !important;
+}
+.kids-page {
+  min-height: 100%;
+  padding: 1.2em 0 4em;
+  padding-top: calc(1.2em + env(safe-area-inset-top));
+}
+
+.kids-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4vw 0.6em;
+}
+.kids-title {
+  margin: 0;
+  font-size: 1.7em;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.kids-top-btn {
+  font: inherit;
+  font-weight: 600;
+  color: #dfe4ff;
+  background: #222a4a;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  padding: 0.45em 1.1em;
+  margin-left: 0.6em;
+  cursor: pointer;
+}
+.kids-top-btn:focus {
+  outline: none;
+  border-color: #ffd54a;
+  background: #2e3866;
+}
+
+.kids-search {
+  display: flex;
+  align-items: center;
+  padding: 0 4vw 1em;
+}
+.kids-search input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: #f2f4ff;
+  background: #1a2140;
+  border: 3px solid #2e3866;
+  border-radius: 999px;
+  padding: 0.5em 1.1em;
+}
+.kids-search input:focus {
+  outline: none;
+  border-color: #ffd54a;
+}
+
+.kids-row {
+  margin: 0 0 1.4em;
+}
+.kids-row h2 {
+  margin: 0 4vw 0.45em;
+  font-size: 1.2em;
+  font-weight: 700;
+  color: #c9d1ff;
+}
+.kids-strip {
+  display: flex;
+  overflow-x: auto;
+  padding: 0.5em 4vw 0.7em;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.kids-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.kids-tile {
+  flex: 0 0 auto;
+  width: 22vw;
+  min-width: 220px;
+  max-width: 420px;
+  margin-right: 1.4vw;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease-out;
+}
+.kids-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 0;
+  padding-top: 56.25%;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #1a2140;
+  border: 4px solid transparent;
+}
+.kids-thumb img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.kids-len {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  font-size: 0.78em;
+  font-weight: 600;
+}
+.kids-tile-title {
+  display: block;
+  margin-top: 0.45em;
+  font-size: 0.95em;
+  font-weight: 600;
+  max-height: 2.7em;
+  overflow: hidden;
+}
+.kids-tile-by {
+  display: block;
+  margin-top: 0.1em;
+  font-size: 0.8em;
+  color: #9aa3cf;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kids-tile:focus {
+  outline: none;
+  transform: scale(1.06);
+}
+.kids-tile:focus .kids-thumb {
+  border-color: #ffd54a;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+.kids-notice {
+  margin: 12vh 8vw;
+  text-align: center;
+  font-size: 1.3em;
+  color: #c9d1ff;
+}
+
+/* ---- the player */
+.kids-player {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  z-index: 10;
+}
+.kids-player video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+.kids-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 3em 4vw 1.4em;
+  padding-bottom: calc(1.4em + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88), rgba(0, 0, 0, 0));
+  transition: opacity 0.25s;
+}
+.kids-bar.away {
+  opacity: 0;
+  pointer-events: none;
+}
+.kids-bar-title {
+  font-size: 1.25em;
+  font-weight: 700;
+  margin-bottom: 0.6em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kids-progress {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+  cursor: pointer;
+}
+.kids-progress i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 0;
+  background: #ffd54a;
+}
+/* a part that will be skipped */
+.kids-progress b {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: rgba(20, 24, 40, 0.85);
+}
+.kids-bar-row {
+  display: flex;
+  align-items: center;
+  margin-top: 0.9em;
+}
+.kids-bar-btn {
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  padding: 0.5em 1.2em;
+  margin-right: 0.7em;
+  cursor: pointer;
+}
+.kids-bar-btn.main {
+  min-width: 6.5em;
+  background: rgba(255, 255, 255, 0.28);
+}
+.kids-bar-btn:focus {
+  outline: none;
+  border-color: #ffd54a;
+  background: rgba(255, 255, 255, 0.34);
+}
+.kids-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: #e6e9ff;
+}
+.kids-toast {
+  position: absolute;
+  top: 6vh;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.5em 1.2em;
+  border-radius: 999px;
+  background: rgba(16, 20, 38, 0.9);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* ---- the one status line */
+.kids-status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: 0.5em 4vw;
+  padding-bottom: calc(0.5em + env(safe-area-inset-bottom));
+  text-align: center;
+  font-size: 0.85em;
+  color: #aab3df;
+  background: linear-gradient(to top, rgba(16, 20, 38, 0.95), rgba(16, 20, 38, 0));
+  pointer-events: none;
+}
+
+/* a phone or a narrow window: bigger share of the width per tile */
+@media (max-width: 700px) {
+  .kids-body {
+    font-size: 16px;
+  }
+  .kids-tile {
+    width: 62vw;
+    min-width: 0;
+    margin-right: 3vw;
+  }
+}
+/* a TV: larger type */
+@media (min-width: 1800px) {
+  .kids-body {
+    font-size: 26px;
+  }
+}

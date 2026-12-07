@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1020" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>StreamAnywhere – Parental controls</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/parent/parent.css" />
+  </head>
+  <body class="par-body">
+    <!-- Parental controls of kids mode (kids.html): what a child may see on YouTube, and what was decided. Parents only. -->
+    <div class="par-page">
+      <header class="par-top">
+        <a id="homeLink" class="par-nav" href="home.html">&#8249; Home</a>
+        <h1>Parental controls</h1>
+        <a class="par-nav" href="kids.html">Kids screen &#8250;</a>
+      </header>
+
+      <section class="par-card">
+        <h2>Kids sign-in</h2>
+        <p class="par-text" id="signinText"></p>
+        <form class="par-line" id="pwForm" autocomplete="off">
+          <input type="password" id="pwInput" placeholder="New kids password" autocomplete="new-password" minlength="4" />
+          <button type="submit" class="par-btn">Set password</button>
+          <button type="button" class="par-btn ghost hidden" id="pwRemove">Remove</button>
+        </form>
+        <p class="par-note">
+          On the child's TV or iPad, open this site and enter the kids password instead of yours: that device then shows only the kids screen.
+          <a href="/logout">Sign this device out</a> to do that here.
+        </p>
+      </section>
+
+      <section class="par-card">
+        <h2>What is shown</h2>
+        <label class="par-choice"><input type="radio" name="mode" value="approved" /> <span><b>Approved channels only.</b> Nothing else appears, and nothing needs the AI.</span></label>
+        <label class="par-choice"><input type="radio" name="mode" value="screened" /> <span><b>Approved channels, plus screened videos.</b> Videos found by your search words appear once the AI has checked them.</span></label>
+        <div class="par-grid">
+          <label>Child's age <input type="number" id="ageInput" min="1" max="17" inputmode="numeric" placeholder="not given" /></label>
+          <label>Longest video (minutes) <input type="number" id="maxInput" min="1" max="600" inputmode="numeric" placeholder="any length" /></label>
+        </div>
+        <label class="par-choice"><input type="checkbox" id="baselineBox" /> <span>Also block what is plainly not for children (sexual content, graphic violence, drugs, heavy swearing)</span></label>
+        <label class="par-choice"><input type="checkbox" id="searchBox" /> <span>The child may search (only allowed videos are shown)</span></label>
+        <label class="par-choice"><input type="checkbox" id="trustBox" /> <span>A channel whose last 10 checked videos were all fine is trusted: after that only 1 in 5 of its videos is checked</span></label>
+      </section>
+
+      <section class="par-card">
+        <h2>Channels</h2>
+        <p class="par-note">Videos of an approved channel are shown without any check. Videos of a blocked channel are never shown.</p>
+        <form class="par-line" id="channelForm" autocomplete="off">
+          <input type="text" id="channelInput" placeholder="@name, a channel's address, or one of its videos" autocapitalize="off" spellcheck="false" />
+          <button type="submit" class="par-btn" data-action="approve">Approve</button>
+          <button type="submit" class="par-btn danger" data-action="block">Block</button>
+        </form>
+        <h3>Approved <span class="par-count" id="approvedCount"></span></h3>
+        <div class="par-chips" id="approvedList"></div>
+        <h3>Blocked <span class="par-count" id="blockedCount"></span></h3>
+        <div class="par-chips" id="blockedList"></div>
+      </section>
+
+      <section class="par-card">
+        <h2>Blocked words</h2>
+        <p class="par-note">A video with one of these in its title, description, tags or channel name is never shown. No AI is needed for these.</p>
+        <form class="par-line" id="wordForm" autocomplete="off">
+          <input type="text" id="wordInput" placeholder="A word or a phrase" autocapitalize="off" />
+          <button type="submit" class="par-btn">Add</button>
+        </form>
+        <div class="par-chips" id="wordList"></div>
+      </section>
+
+      <section class="par-card">
+        <h2>Things my child should not see</h2>
+        <p class="par-note">In your own words, one per line. The AI reads each video's captions (or watches the video) against these: it blocks the video, or marks the parts to skip. Changing this list has every video checked again.</p>
+        <form class="par-line" id="topicForm" autocomplete="off">
+          <input type="text" id="topicInput" placeholder="For example: talk about dating or boyfriends and girlfriends" />
+          <button type="submit" class="par-btn">Add</button>
+        </form>
+        <ul class="par-list" id="topicList"></ul>
+      </section>
+
+      <section class="par-card" id="searchCard">
+        <h2>Search words</h2>
+        <p class="par-note">Each one becomes a row on the kids screen: its YouTube results, once the AI has checked them. Used when "plus screened videos" is chosen above.</p>
+        <form class="par-line" id="searchWordForm" autocomplete="off">
+          <input type="text" id="searchWordInput" placeholder="For example: science experiments for kids" />
+          <button type="submit" class="par-btn">Add</button>
+        </form>
+        <div class="par-chips" id="searchList"></div>
+      </section>
+
+      <section class="par-card">
+        <h2>One video</h2>
+        <p class="par-note">Approve or block a single video yourself, or have the AI check it now and see what it finds.</p>
+        <form class="par-line" id="videoForm" autocomplete="off">
+          <input type="text" id="videoInput" placeholder="A YouTube video's address" autocapitalize="off" spellcheck="false" />
+          <button type="submit" class="par-btn" data-action="screen">Check with AI</button>
+          <button type="submit" class="par-btn" data-action="approve">Approve</button>
+          <button type="submit" class="par-btn danger" data-action="block">Block</button>
+        </form>
+        <div id="videoResult"></div>
+      </section>
+
+      <section class="par-card">
+        <h2>The AI</h2>
+        <p class="par-text" id="aiText"></p>
+      </section>
+
+      <section class="par-card">
+        <h2>Blocked and shortened videos <span class="par-count" id="reviewCount"></span></h2>
+        <p class="par-note">Newest first. "Approve" and "Block" are your own decision for that one video and overrule everything else.</p>
+        <div class="par-videos" id="reviewList"></div>
+        <button type="button" class="par-btn ghost hidden" id="reviewMore">Show all</button>
+      </section>
+
+      <section class="par-card hidden" id="failedCard">
+        <h2>Could not be checked <span class="par-count" id="failedCount"></span></h2>
+        <p class="par-note">Hidden from the kids screen until you approve them or the AI manages to check them.</p>
+        <div class="par-videos" id="failedList"></div>
+      </section>
+
+      <section class="par-card hidden" id="waitingCard">
+        <h2>Waiting for the AI <span class="par-count" id="waitingCount"></span></h2>
+        <div class="par-videos" id="waitingList"></div>
+      </section>
+
+      <section class="par-card">
+        <h2>Watched <span class="par-count" id="historyCount"></span></h2>
+        <div class="par-videos" id="historyList"></div>
+      </section>
+
+      <section class="par-card hidden" id="trustCard">
+        <h2>Channels the AI has checked</h2>
+        <div class="par-chips" id="trustList"></div>
+      </section>
+    </div>
+
+    <!-- one quiet line for whatever is being waited for -->
+    <div class="par-status hidden" id="status" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/parent/parent.ts"></script>
+  </body>
+</html>

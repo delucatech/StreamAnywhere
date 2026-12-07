@@ -12,6 +12,15 @@
  * random key generated on first start and kept in a 0600 file next to the TikTok profile directory
  * (APP_COOKIE_SECRET_FILE overrides the path), so cookies survive restarts and redeploys. The password
  * hash is mixed into the key as well, so a new password still signs every browser out.
+ *
+ * Kids mode: a second password, set on the Parental controls page (kids.ts keeps its hash), signs a
+ * device in as a child. The same cookie then carries a kids token ("k<issued>.<signature>", signed
+ * with a key of its own that also takes in the kids password, so a new kids password signs the kids
+ * devices out). A kids device reaches only what KID_PATHS / KID_PREFIXES name - the kids page, its
+ * scripts, the /api/kids/ routes and the media relay - and everything else answers 403 or leads back
+ * to the kids page: the rule is "nothing unless listed", so a route added later is closed to a child
+ * without anyone thinking of it. Entering the site password on /login turns the device back into a
+ * parent's.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -19,6 +28,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { kidsPasswordMatches, kidsPasswordStamp } from './kids';
 
 const DEFAULT_HASH = 'scrypt:eb3fc89f8fc253c2e01a4a85d7c3530d:268de6a1156ad761dedda11285beb7e24f97f2edf61467cedb0d6cecb8fcd49c';
 const COOKIE = 'sa_auth';
@@ -29,11 +39,21 @@ const RENEW_AFTER_SEC = 7 * 24 * 3600;
  * landing page + claim (the phone has no cookie yet: a one-time token from a signed-in page's QR code
  * is what signs it in; server/src/mirror.ts).
  */
-const PUBLIC_PATHS = new Set(['/login', '/api/health', '/pair', '/api/mirror/pair/claim', '/api/mirror/beacon']);
+const PUBLIC_PATHS = new Set(['/login', '/logout', '/api/health', '/pair', '/api/mirror/pair/claim', '/api/mirror/beacon']);
+/** All a device signed in with the kids password can reach (besides PUBLIC_PATHS) */
+const KID_PATHS = new Set(['/kids.html', '/icon.svg', '/apple-touch-icon.png', '/favicon.ico']);
+/** /assets/: the pages' built scripts and styles (no data); /api/media/: the relay, by ids only /api/kids/play hands out */
+const KID_PREFIXES = ['/api/kids/', '/api/media/', '/assets/'];
+export const KIDS_HOME = '/kids.html';
+
+/** Who a request is: a parent (the site password), a child (the kids password), or nobody. */
+export type Role = 'parent' | 'kid';
 
 /** Set by registerAuth (read then, not at import, so tests can supply their own hash). */
 let passwordHash = DEFAULT_HASH;
 let cookieKey: Buffer = Buffer.alloc(0);
+/** The server's secret mixed with the site password's hash: kids tokens are signed with this and the kids password */
+let kidsBase: Buffer = Buffer.alloc(0);
 /** APP_PASSWORD_HASH=off: everything is public */
 let passwordOff = false;
 
@@ -96,6 +116,38 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 
 const readCookie = (req: FastifyRequest, name: string): string | undefined => cookieValue(req.headers.cookie, name);
 
+const signKid = (issued: number): string => crypto.createHmac('sha256', kidsBase).update(`sa1k.${issued}.${kidsPasswordStamp()}`).digest('base64url');
+
+function makeKidToken(): string {
+  const issued = Math.floor(Date.now() / 1000);
+  return `k${issued}.${signKid(issued)}`;
+}
+
+/** Issue time of a valid kids token, or undefined (also when no kids password is set any more). */
+function kidTokenIssued(token: string | undefined): number | undefined {
+  const m = /^k(\d{1,12})\.([A-Za-z0-9_-]{43})$/.exec(token || '');
+  if (!m || !kidsPasswordStamp()) return undefined;
+  const issued = Number(m[1]);
+  const age = Date.now() / 1000 - issued;
+  if (age < -300 || age > MAX_AGE_SEC) return undefined;
+  const a = Buffer.from(m[2]);
+  const b = Buffer.from(signKid(issued));
+  return a.length === b.length && crypto.timingSafeEqual(a, b) ? issued : undefined;
+}
+
+/** Whether the site has a password at all (without one everybody is a parent and there is no kids sign-in). */
+export const sitePasswordOn = (): boolean => !passwordOff;
+
+/** Who sent this request. With the site password off, everybody is a parent. */
+export function requestRole(req: FastifyRequest): Role | undefined {
+  if (passwordOff) return 'parent';
+  const token = readCookie(req, COOKIE);
+  if (tokenIssued(token) !== undefined) return 'parent';
+  return kidTokenIssued(token) !== undefined ? 'kid' : undefined;
+}
+
+const kidMayReach = (p: string): boolean => KID_PATHS.has(p) || KID_PREFIXES.some((x) => p.startsWith(x));
+
 /**
  * WebSocket upgrades never reach the Fastify hooks: the Mirror relay checks the login cookie
  * (or that the password is off) on the raw request itself.
@@ -105,10 +157,14 @@ export function requestAuthorized(headers: IncomingHttpHeaders): boolean {
   return tokenIssued(cookieValue(headers.cookie, COOKIE)) !== undefined;
 }
 
-function setAuthCookie(req: FastifyRequest, reply: FastifyReply): void {
+function setAuthCookie(req: FastifyRequest, reply: FastifyReply, role: Role = 'parent'): void {
   // Behind Caddy the request arrives as http with X-Forwarded-Proto: https
   const https = req.protocol === 'https' || String(req.headers['x-forwarded-proto'] || '').startsWith('https');
-  reply.header('set-cookie', `${COOKIE}=${makeToken()}; Path=/; Max-Age=${MAX_AGE_SEC}; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
+  reply.header('set-cookie', `${COOKIE}=${role === 'kid' ? makeKidToken() : makeToken()}; Path=/; Max-Age=${MAX_AGE_SEC}; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
+}
+
+function clearAuthCookie(reply: FastifyReply): void {
+  reply.header('set-cookie', `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
 }
 
 /**
@@ -131,6 +187,9 @@ async function passwordMatches(input: string): Promise<boolean> {
   return crypto.timingSafeEqual(got, expected);
 }
 
+/** The site password itself (a kids password equal to it could never sign a child in: the site password is tried first). */
+export const isSitePassword = async (input: string): Promise<boolean> => !passwordOff && !!input && (await passwordMatches(input));
+
 /**
  * Only same-site paths: no "//host" or "/\host" open redirects. Browsers strip tabs and newlines
  * before parsing a URL ("/\t/evil.example" becomes "//evil.example"), so control characters are
@@ -149,7 +208,7 @@ function safeNext(v: unknown): string {
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-function loginPage(next: string, wrong: boolean): string {
+function loginPage(next: string, wrong: boolean, kid = false): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StreamAnywhere</title>
@@ -166,11 +225,12 @@ button{border:0;background:var(--accent);color:#fff;font-weight:600;cursor:point
 .err{color:var(--accent);margin:0 0 12px}
 </style></head>
 <body><form method="post" action="/login">
-<h1>StreamAnywhere</h1><p>Enter the password to continue.</p>
+<h1>StreamAnywhere</h1><p>${kid ? 'This device is in kids mode. A parent can enter the password to leave it.' : 'Enter the password to continue.'}</p>
 ${wrong ? '<p class="err">Wrong password.</p>' : ''}
 <input type="password" name="password" autocomplete="current-password" autofocus required>
 <input type="hidden" name="next" value="${esc(next)}">
 <button type="submit">Continue</button>
+${kid ? `<p style="margin:16px 0 0;text-align:center"><a href="${KIDS_HOME}" style="color:inherit">Back to the videos</a></p>` : ''}
 </form></body></html>`;
 }
 
@@ -184,6 +244,7 @@ export function registerAuth(app: FastifyInstance): void {
   // Key = HMAC(secret, hash): unknowable without the secret, and different for every password.
   const secret = loadCookieSecret((m) => app.log.warn(m));
   cookieKey = crypto.createHmac('sha256', secret).update('streamanywhere-cookie|' + passwordHash).digest();
+  kidsBase = crypto.createHmac('sha256', secret).update('streamanywhere-kids|' + passwordHash).digest();
 
   // The login form posts application/x-www-form-urlencoded (works without JavaScript)
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
@@ -193,10 +254,21 @@ export function registerAuth(app: FastifyInstance): void {
   app.addHook('onRequest', async (req, reply) => {
     const p = req.url.split('?')[0];
     if (PUBLIC_PATHS.has(p) || req.method === 'OPTIONS') return;
-    const issued = tokenIssued(readCookie(req, COOKIE));
+    const token = readCookie(req, COOKIE);
+    const issued = tokenIssued(token);
     if (issued !== undefined) {
       if (Date.now() / 1000 - issued > RENEW_AFTER_SEC) setAuthCookie(req, reply);
       return;
+    }
+    const kidIssued = kidTokenIssued(token);
+    if (kidIssued !== undefined) {
+      if (kidMayReach(p)) {
+        if (Date.now() / 1000 - kidIssued > RENEW_AFTER_SEC) setAuthCookie(req, reply, 'kid');
+        return;
+      }
+      if (p.startsWith('/api/')) return reply.code(403).send({ error: 'Not available in kids mode', kids: true });
+      if (req.method === 'GET' || req.method === 'HEAD') return reply.redirect(KIDS_HOME, 303);
+      return reply.code(403).send({ error: 'Not available in kids mode' });
     }
     if (p.startsWith('/api/')) return reply.code(401).send({ error: 'Password required: open the site and sign in', login: '/login' });
     if (req.method === 'GET' || req.method === 'HEAD') return reply.redirect('/login?next=' + encodeURIComponent(req.url), 303);
@@ -205,8 +277,16 @@ export function registerAuth(app: FastifyInstance): void {
 
   app.get<{ Querystring: { next?: string } }>('/login', async (req, reply) => {
     const next = safeNext(req.query.next);
-    if (tokenIssued(readCookie(req, COOKIE)) !== undefined) return reply.redirect(next, 303);
-    return reply.type('text/html; charset=utf-8').header('cache-control', 'no-store').send(loginPage(next, false));
+    const token = readCookie(req, COOKIE);
+    if (tokenIssued(token) !== undefined) return reply.redirect(next, 303);
+    // a kids device gets the form: the site password is the way out of kids mode
+    return reply.type('text/html; charset=utf-8').header('cache-control', 'no-store').send(loginPage(next, false, kidTokenIssued(token) !== undefined));
+  });
+
+  // Signs this device out (the Parental controls page: "sign in as a child on this device" starts here)
+  app.get('/logout', async (_req, reply) => {
+    clearAuthCookie(reply);
+    return reply.header('cache-control', 'no-store').redirect('/login', 303);
   });
 
   app.post<{ Body: { password?: string; next?: string } }>(
@@ -214,13 +294,19 @@ export function registerAuth(app: FastifyInstance): void {
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (req, reply) => {
       const next = safeNext(req.body?.next);
-      if (await passwordMatches(String(req.body?.password || ''))) {
+      const password = String(req.body?.password || '');
+      if (await passwordMatches(password)) {
         req.log.info('site password accepted');
         setAuthCookie(req, reply);
         return reply.redirect(next, 303);
       }
+      if (await kidsPasswordMatches(password)) {
+        req.log.info('kids password accepted: this device is in kids mode');
+        setAuthCookie(req, reply, 'kid');
+        return reply.redirect(KIDS_HOME, 303);
+      }
       req.log.warn('wrong site password');
-      return reply.code(401).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(loginPage(next, true));
+      return reply.code(401).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(loginPage(next, true, kidTokenIssued(readCookie(req, COOKIE)) !== undefined));
     },
   );
 }

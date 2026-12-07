@@ -7,6 +7,9 @@ import * as fs from 'node:fs';
 import { EXPLORE_CATEGORIES, YOUTUBE_CATEGORIES, platformOf } from '../../shared/types';
 import type { TikTokAccountRequest, TikTokAccountsResponse, AvatarRequest, AvatarResponse, CommentRepliesRequest, CommentsRequest, Platform as PlatformId, ConversationRequest, DownloadProbeRequest, InboxCancelResponse, LibraryCategoryRequest, LibraryEntryPatch, LibrarySaveRequest, DownloadStartRequest, FeedItem, FeedRequest, FeedResponse, FollowRequest, HealthResponse, ServerStatus, ProbeRequest, ProfileRequest, ProfileResponse, ReportRequest, ResolveRequest, ResolveResponse, SearchRequest, SearchResponse, SendMessageRequest, SessionActionRequest, SessionInputRequest, SessionLoginRequest, SessionStatus } from '../../shared/types';
 import { registerAuth } from './auth';
+import { flushKids, loadKids } from './kids';
+import { registerKids } from './kidsRoutes';
+import { setKidsScreenLogger } from './kidsScreen';
 import { mirrorStats, registerMirror, shutdownMirror } from './mirror';
 import { config, findUp } from './config';
 import { registerProxyRoutes } from './proxy';
@@ -298,6 +301,9 @@ export async function buildServer() {
   const resolveLimit = { config: { rateLimit: { max: config.rateLimit.resolvePerMinute, timeWindow: '1 minute' } } };
   const jobsLog = (m: string) => app.log.info({ what: 'jobs' }, m);
 
+  // Kids mode's rules and verdicts (kids.json); read before the sign-in, which checks the kids password too
+  loadKids(undefined, (m) => app.log.info({ what: 'kids' }, m));
+  setKidsScreenLogger((m) => app.log.info({ what: 'kids' }, m));
   // Site password: everything below (pages, API, media) needs the login cookie.
   registerAuth(app);
   // What the server is doing, for the pages' waiting screens (activity.ts): before the routes, so its hook covers them all.
@@ -1067,6 +1073,8 @@ export async function buildServer() {
   registerProxyRoutes(app);
   // ---- Live TV (livetv.html): providers, channels, the guide, tuning and the stream relay
   registerLiveTv(app);
+  // ---- Kids mode (kids.html) and Parental controls (parent.html): rules, screening, the kids' rows
+  registerKids(app, resolveLimit);
 
   // ---- Video Downloader (download.html): look a link up, start a download, poll it, fetch the file
   const downloadError = (reply: { code(n: number): { send(b: unknown): unknown } }, e: unknown): unknown => {
@@ -1302,6 +1310,7 @@ if (require.main === module) {
           shutdownMirror();
           flushLibrary();
           flushLiveTv();
+          flushKids();
           saveAvatarStore();
           void Promise.race([Promise.all([shutdownBrowsers(), shutdownYouTubeSession(), shutdownInstagram(), shutdownInstagramSession(), shutdownFacebookSession()]), new Promise((r) => setTimeout(r, 8000))]).finally(() => process.exit(0));
         });

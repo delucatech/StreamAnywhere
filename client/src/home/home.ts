@@ -65,7 +65,15 @@ const MIRROR: App = {
   tile: 'linear-gradient(145deg, #7aa7ff 0%, #2b4fd6 100%)',
   icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7.5" y="2.5" width="9" height="16" rx="2" fill="none" stroke="#fff" stroke-width="1.8"/><path d="M4 14.5v3.3A2.2 2.2 0 0 0 6.2 20h11.6a2.2 2.2 0 0 0 2.2-2.2v-3.3" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M9.6 22h4.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16.2" r="0.9" fill="#fff"/></svg>',
 };
-const APPS: App[] = [...PLATFORMS.map((p) => ({ id: p.id, name: p.short, url: p.url, tile: p.tile, icon: p.icon, platform: p })), LIVETV, MIRROR, LIBRARY, LAB];
+/** Kids: the Parental controls of kids mode (parent.html); the kids screen itself is kids.html, for a TV or an iPad */
+const KIDS: App = {
+  id: 'kids',
+  name: 'Kids',
+  url: 'parent.html',
+  tile: 'linear-gradient(145deg, #ffd54a 0%, #ff8f1f 100%)',
+  icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6 4.5 5.4v5.4c0 4.7 3.1 8.6 7.5 10.6 4.4-2 7.5-5.9 7.5-10.6V5.4z" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/><path d="M10.2 8.6v6l5-3z" fill="#fff"/></svg>',
+};
+const APPS: App[] = [...PLATFORMS.map((p) => ({ id: p.id, name: p.short, url: p.url, tile: p.tile, icon: p.icon, platform: p })), LIVETV, MIRROR, LIBRARY, KIDS, LAB];
 
 const badges = new Map<string, HTMLElement[]>();
 
