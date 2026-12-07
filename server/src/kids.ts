@@ -62,15 +62,20 @@ interface Store {
   ruleLog: { id: string; reason: string; at: number }[];
   /** Videos the AI could not screen */
   failed: Record<string, { tries: number; at: number; error: string }>;
+  /** Videos YouTube Kids named (its search, its home screen): id -> when it last did (epoch ms) */
+  catalog: Record<string, number>;
 }
 
 const MAX_VERDICTS = 6000;
 const MAX_HISTORY = 300;
 const MAX_RULE_LOG = 120;
+const MAX_CATALOG = 8000;
+/** A video YouTube Kids has not named for this long no longer counts as being in it */
+const CATALOG_KEEP_MS = 60 * 24 * 60 * 60 * 1000;
 /** After this many failed screenings a video is left alone until the parent asks again */
 export const MAX_TRIES = 3;
 
-const fresh = (): Store => ({ rules: { ...DEFAULT_KIDS_RULES, approvedChannels: [], blockedChannels: [], blockedWords: [], topics: [], searches: [] }, verdicts: {}, videos: {}, history: {}, channels: {}, ruleLog: [], failed: {} });
+const fresh = (): Store => ({ rules: { ...DEFAULT_KIDS_RULES, approvedChannels: [], blockedChannels: [], blockedWords: [], topics: [], searches: [] }, verdicts: {}, videos: {}, history: {}, channels: {}, ruleLog: [], failed: {}, catalog: {} });
 
 let store: Store = fresh();
 let file = '';
@@ -88,7 +93,7 @@ export function loadKids(fromFile: string = kidsFile(), logger?: (m: string) => 
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<Store>;
     if (raw && typeof raw === 'object') {
       store = { ...fresh(), ...raw, rules: cleanRules({ ...DEFAULT_KIDS_RULES, ...(raw.rules || {}) }) };
-      for (const k of ['verdicts', 'videos', 'history', 'channels', 'failed'] as const) if (!store[k] || typeof store[k] !== 'object') (store[k] as unknown) = {};
+      for (const k of ['verdicts', 'videos', 'history', 'channels', 'failed', 'catalog'] as const) if (!store[k] || typeof store[k] !== 'object') (store[k] as unknown) = {};
       if (!Array.isArray(store.ruleLog)) store.ruleLog = [];
     }
   } catch (e) {
@@ -153,6 +158,7 @@ function cleanRules(r: KidsRules): KidsRules {
     maxMinutes: Number.isFinite(max) && max >= 1 ? Math.min(600, Math.round(max)) : undefined,
     allowSearch: r.allowSearch === true,
     earnTrust: r.earnTrust !== false,
+    youtubeKids: r.youtubeKids === true,
   };
 }
 
@@ -161,7 +167,7 @@ export const kidsRules = (): KidsRules => store.rules;
 export function patchRules(patch: KidsRulesPatch): KidsRules {
   const p = patch || {};
   const next: KidsRules = { ...store.rules };
-  for (const k of ['mode', 'blockedWords', 'topics', 'searches', 'baseline', 'childAge', 'maxMinutes', 'allowSearch', 'earnTrust'] as const) {
+  for (const k of ['mode', 'blockedWords', 'topics', 'searches', 'baseline', 'childAge', 'maxMinutes', 'allowSearch', 'earnTrust', 'youtubeKids'] as const) {
     if (k in p) (next as unknown as Record<string, unknown>)[k] = (p as Record<string, unknown>)[k] ?? undefined;
   }
   store.rules = cleanRules(next);
@@ -316,12 +322,18 @@ export function decide(v: KidsCandidate): KidsDecision {
   if (word) return { state: 'block', verdict: verdictOf(v.id, 'block', 'rule', `Contains the blocked word "${word}"`) };
   if (r.maxMinutes && v.duration && v.duration > r.maxMinutes * 60) return { state: 'block', verdict: verdictOf(v.id, 'block', 'rule', `Longer than ${r.maxMinutes} minutes`), silent: true };
 
+  // Videos of an approved channel, and of YouTube Kids when that switch is on, are never sent to
+  // the AI. A verdict exists for one only because a parent had that very video checked ("Check
+  // with AI"): what was found then stands.
+  const found = kept?.by === 'ai' && kept.rules === topicsVersion(r) && (kept.verdict === 'block' || kept.skips?.length) ? kept : undefined;
   const approved = onList(r.approvedChannels, v);
   if (approved) {
-    // Videos of an approved channel are never sent to the AI. A verdict exists here only because a
-    // parent had this very video checked ("Check with AI"): what was found then stands.
-    if (kept?.by === 'ai' && kept.rules === topicsVersion(r) && (kept.verdict === 'block' || kept.skips?.length)) return { state: kept.verdict, verdict: kept };
+    if (found) return { state: found.verdict, verdict: found };
     return { state: 'allow', verdict: verdictOf(v.id, 'allow', 'whitelist', `${approved.name} is an approved channel`) };
+  }
+  if (r.youtubeKids && inKidsCatalog(v.id)) {
+    if (found) return { state: found.verdict, verdict: found };
+    return { state: 'allow', verdict: verdictOf(v.id, 'allow', 'youtubekids', 'Is in YouTube Kids') };
   }
   if (r.mode === 'approved') return { state: 'block', verdict: verdictOf(v.id, 'block', 'rule', 'Not from an approved channel'), silent: true };
 
@@ -329,6 +341,29 @@ export function decide(v: KidsCandidate): KidsDecision {
   if (channelTrusted(v) && !sampled(v.id)) return { state: 'allow', verdict: verdictOf(v.id, 'allow', 'trust', `${v.channel || 'The channel'} is trusted: its last ${TRUST_AFTER} screened videos were all clean`) };
   return { state: 'wait' };
 }
+
+// ---------------------------------------------------------------- YouTube Kids' catalog
+
+/** YouTube Kids named these videos just now (its search or its home screen). */
+export function noteKidsCatalog(ids: string[]): void {
+  const now = Date.now();
+  let fresh = false;
+  for (const id of ids) {
+    // written again only once a day: the lists are read every few hours
+    if (!(now - (store.catalog[id] || 0) < 24 * 60 * 60 * 1000)) fresh = true;
+    else continue;
+    store.catalog[id] = now;
+  }
+  if (!fresh) return;
+  const all = Object.keys(store.catalog);
+  for (const id of all) if (now - store.catalog[id] > CATALOG_KEEP_MS) delete store.catalog[id];
+  const left = Object.keys(store.catalog);
+  if (left.length > MAX_CATALOG) for (const id of left.sort((a, b) => store.catalog[a] - store.catalog[b]).slice(0, left.length - MAX_CATALOG)) delete store.catalog[id];
+  changed();
+}
+
+/** YouTube Kids named this video within the last 60 days. */
+export const inKidsCatalog = (id: string): boolean => Date.now() - (store.catalog[id] || 0) < CATALOG_KEEP_MS;
 
 // ---------------------------------------------------------------- verdicts
 

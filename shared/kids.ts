@@ -42,6 +42,11 @@ export interface KidsRules {
   /** The child may search; only screened, allowed results are shown */
   allowSearch: boolean;
   /**
+   * Everything that is in YouTube Kids is allowed without a check: its home screen becomes rows on
+   * the kids screen and the child's search asks YouTube Kids (blocked channels and words still apply)
+   */
+  youtubeKids: boolean;
+  /**
    * A channel whose last TRUST_AFTER screened videos were all clean is trusted: from then on only one
    * in TRUST_SAMPLE of its new videos is screened. One flagged video ends the trust.
    */
@@ -57,9 +62,9 @@ export interface KidsSkip {
 
 /**
  * Who decided: the parent (a single video), the channel whitelist, a blocked channel or word (rule),
- * the AI, or a channel's earned trust.
+ * the AI, a channel's earned trust, or YouTube Kids' own catalog (the "everything in YouTube Kids" switch).
  */
-export type KidsDecider = 'parent' | 'whitelist' | 'rule' | 'ai' | 'trust';
+export type KidsDecider = 'parent' | 'whitelist' | 'rule' | 'ai' | 'trust' | 'youtubekids';
 
 export interface KidsVerdict {
   /** The YouTube video id */
@@ -196,7 +201,7 @@ export interface KidsParentState {
 }
 
 /** POST /api/parent/kids/rules: the fields to change. */
-export type KidsRulesPatch = Partial<Pick<KidsRules, 'mode' | 'blockedWords' | 'topics' | 'searches' | 'baseline' | 'childAge' | 'maxMinutes' | 'allowSearch' | 'earnTrust'>>;
+export type KidsRulesPatch = Partial<Pick<KidsRules, 'mode' | 'blockedWords' | 'topics' | 'searches' | 'baseline' | 'childAge' | 'maxMinutes' | 'allowSearch' | 'earnTrust' | 'youtubeKids'>>;
 
 /** POST /api/parent/kids/channel */
 export interface KidsChannelRequest {
@@ -237,4 +242,5 @@ export const DEFAULT_KIDS_RULES: KidsRules = {
   baseline: true,
   allowSearch: false,
   earnTrust: true,
+  youtubeKids: false,
 };

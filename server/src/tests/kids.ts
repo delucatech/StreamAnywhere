@@ -13,10 +13,11 @@ import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { TRUST_AFTER } from '../../../shared/kids';
 import { registerAuth } from '../auth';
-import { cleanSkips, decide, findWord, flushKids, kidsChannelRecords, kidsFailed, kidsPasswordMatches, kidsReview, kidsRules, loadKids, parseChannelRef, patchRules, recordAiVerdict, sampled, setChannel, setKidsPassword, setParentVerdict, topicsVersion, type KidsCandidate } from '../kids';
+import { cleanSkips, decide, findWord, flushKids, inKidsCatalog, kidsChannelRecords, kidsFailed, kidsPasswordMatches, kidsReview, kidsRules, loadKids, noteKidsCatalog, parseChannelRef, patchRules, recordAiVerdict, sampled, setChannel, setKidsPassword, setParentVerdict, topicsVersion, type KidsCandidate } from '../kids';
 import { GeminiError, geminiJson, geminiUse, nextPacificMidnight, pacificDay, setGeminiTransport, videoSecondsLeft } from '../kidsGemini';
 import { captionLines, captionsUsable, captionText, captionTracks, drainScreening, enqueue, instructions, kidsAiStatus, pickTrack, readAnswer, screenNow, screenWaiting, setScreenTransport } from '../kidsScreen';
 import { registerKids, resetKidsSources } from '../kidsRoutes';
+import { corpusForAge, parseKidsVideos, setYoutubeKidsTransport, youtubeKidsHome } from '../youtubeKids';
 
 type Check = (name: string, cond: boolean, detail?: unknown) => void;
 
@@ -76,6 +77,24 @@ export async function kidsChecks(check: Check): Promise<void> {
       const clean = video('askedclean', { channelId: UC('g'), channel: 'Good Kids' });
       recordAiVerdict(clean, 'allow', 'fine', [], 'captions', 'model-a');
       check('...and a clean check leaves it to the approved channel', (decide(clean) as { verdict: { by: string } }).verdict.by === 'whitelist');
+    }
+
+    {
+      // "Everything that is in YouTube Kids": a video YouTube Kids named is allowed without the AI
+      const yk = video('ykvid', { channelId: UC('y'), handle: 'kidsshow', channel: 'Kids Show' });
+      noteKidsCatalog([yk.id]);
+      check('a video YouTube Kids named is not allowed while that switch is off', inKidsCatalog(yk.id) && decide(yk).state === 'block');
+      patchRules({ youtubeKids: true });
+      const d = decide(yk);
+      check('...and allowed without the AI once it is on, in "approved channels only" too', kidsRules().mode === 'approved' && d.state === 'allow' && d.verdict.by === 'youtubekids', d);
+      check('...a video YouTube Kids never named stays hidden', decide(video('notyk', { channelId: UC('y') })).state === 'block');
+      patchRules({ blockedWords: ['kids show'] });
+      check('...a blocked word (here in the channel name) beats YouTube Kids', decide(yk).state === 'block' && (decide(yk) as { verdict: { by: string } }).verdict.by === 'rule');
+      patchRules({ blockedWords: [] });
+      setParentVerdict(yk, 'block');
+      check("...and so does the parent's own block of that video", decide(yk).state === 'block');
+      setParentVerdict(yk, 'clear');
+      patchRules({ youtubeKids: false });
     }
 
     patchRules({ blockedWords: ['gambling', 'slot machine'] });
@@ -291,6 +310,46 @@ async function kidsAuthChecks(check: Check): Promise<void> {
     const get = (url: string, cookie: string) => app.inject({ method: 'GET', url, headers: { cookie } });
     const me = await get('/api/kids/me', kid);
     check('a kids device reaches the kids page, its scripts, the kids API and the media relay', (await get('/kids.html', kid)).statusCode === 200 && (await get('/assets/kids-abc.js', kid)).statusCode === 200 && (await get('/api/media/abc', kid)).statusCode === 200 && me.statusCode === 200 && me.json().role === 'kid' && (await get('/api/kids/home', kid)).statusCode === 200);
+    {
+      // YouTube Kids' answers, as its page gets them
+      const entry = (id: string, title: string, len: string): unknown => ({
+        compactVideoRenderer: {
+          videoId: id,
+          title: { runs: [{ text: title }] },
+          longBylineText: { runs: [{ text: 'Learn Things', navigationEndpoint: { browseEndpoint: { browseId: UC('k'), canonicalBaseUrl: '/@LearnThings' } } }] },
+          lengthText: { runs: [{ text: len }] },
+          kidsVideoOwnerExtension: { externalChannelId: UC('k') },
+        },
+      });
+      const section = (title: string, items: unknown[], params?: string): unknown => ({
+        anchoredSectionRenderer: { title, ...(items.length ? { content: { sectionListRenderer: { contents: [{ itemSectionRenderer: { contents: items } }] } } } : {}), navigationEndpoint: { browseEndpoint: { browseId: 'FEkids_home', params } } },
+      });
+      const asked: string[] = [];
+      setYoutubeKidsTransport(async (endpoint, body, corpus) => {
+        asked.push(`${endpoint} ${corpus} ${String(body.query || body.params || '')}`);
+        if (endpoint === 'search') return { contents: { sectionListRenderer: { contents: [{ itemSectionRenderer: { contents: [entry('ykfound0001', 'Volcanoes for Kids', '7:38'), entry('ykfound0002', 'A spooky volcano', '1:02:03'), entry('ykfound0001', 'Volcanoes for Kids', '7:38')] } }] } } };
+        if (body.params === 'music') return { contents: { kidsHomeScreenRenderer: { anchors: [section('Music', [entry('ykmusic0001', 'A song', '2:00')], 'music')] } } };
+        return { contents: { kidsHomeScreenRenderer: { anchors: [section('Shows', [entry('ykshow00001', 'A show', '11:00')]), section('Music', [], 'music')] } } };
+      });
+      try {
+        const parsed = parseKidsVideos({ x: [entry('ykfound0002', 'A spooky volcano', '1:02:03')] })[0];
+        check("YouTube Kids' answer is read: the video, its channel (id and @name) and its length", parsed?.id === 'ykfound0002' && parsed.channel === 'Learn Things' && parsed.channelId === UC('k') && parsed.handle === 'LearnThings' && parsed.duration === 3723, parsed);
+        check("the child's age picks YouTube Kids' age group", corpusForAge(3) === 'PRESCHOOL' && corpusForAge(7) === 'YOUNGER' && corpusForAge(11) === 'TWEEN' && corpusForAge(undefined) === 'YOUNGER');
+        const rows = await youtubeKidsHome('YOUNGER', () => undefined);
+        check("YouTube Kids' home screen is one row per category, the later ones asked for one by one", rows.map((r) => `${r.title}:${r.items.map((v) => v.id).join(',')}`).join(' | ') === 'Shows:ykshow00001 | Music:ykmusic0001', rows);
+
+        patchRules({ youtubeKids: true, allowSearch: true, childAge: 4, blockedWords: ['spooky'] });
+        asked.length = 0;
+        const found = await get('/api/kids/search?q=volcano', kid);
+        const body = JSON.parse(found.body) as { items: { id: string }[]; waiting: number };
+        check("with the YouTube Kids switch on, the child's search asks YouTube Kids for the child's age group and shows the results at once", found.statusCode === 200 && asked.join() === 'search PRESCHOOL volcano' && body.waiting === 0 && body.items.map((v) => v.id).join() === 'ykfound0001', { asked, body });
+        const play = await app.inject({ method: 'POST', url: '/api/kids/play', headers: { cookie: kid, 'content-type': 'application/json' }, payload: JSON.stringify({ id: 'ykfound0002' }) });
+        check('...a result with a blocked word is not shown and cannot be played', play.statusCode === 403, play.body);
+      } finally {
+        setYoutubeKidsTransport(undefined);
+        patchRules({ youtubeKids: false, allowSearch: false, childAge: undefined, blockedWords: [] });
+      }
+    }
     const lib = await get('/api/library', kid);
     const homePage = await get('/home.html', kid);
     const parentApi = await get('/api/parent/kids', kid);

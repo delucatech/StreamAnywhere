@@ -106,7 +106,7 @@ through the server's `/api/media/:id` (`server/src/proxy.ts`).
 | **Facebook** | **Reels**: public Pages' `/reels/` tabs over plain HTTPS, kept in a catalog. **For You**: the `FBUnifiedVideoContainerQuery` GraphQL query with the saved cookies. No browser | Progressive MP4s named in the same data: HD (720p) and SD (360p) | Direct, relay as fallback |
 | **Live TV** | Channel lists from M3U playlists and Xtream accounts, kept (encrypted) on the server | The server opens the stream; an ffmpeg recorder copies the picture, re-encodes the sound to AAC and writes fragmented MP4 segments, the last 30 minutes of them | `/api/livetv/live/:key/stream.mp4`: the recording as one endless MP4 |
 | **Video Library** | Saved links in the server's `library.json` | The device's own copy in IndexedDB (8 MB parts), or the server's copy converted to MP4 | Read from the device, or `/api/library/file/:id` |
-| **Kids mode** (YouTube only) | The newest 24 videos of every channel a parent approved (yt-dlp's flat listing), and, when the parent chose "plus screened videos", YouTube's search results for the parent's search words. Each list is kept 3 h. Every video then passes the rules (`server/src/kids.ts`); what the rules cannot settle waits for the AI (`kidsScreen.ts`) and is hidden until then | The same YouTube lookup as the YouTube app (`POST /api/kids/play`, which checks the rules again and adds the parts to skip) | Always the relay, into a plain `<video>` through Media Source Extensions |
+| **Kids mode** (YouTube only) | The newest 24 videos of every channel a parent approved (yt-dlp's flat listing), and, when the parent chose "plus screened videos", YouTube's search results for the parent's search words. With the switch "Everything that is in YouTube Kids": YouTube Kids' home screen (Shows, Music, Learning, Explore; `youtubekids.com/youtubei/v1/browse`, about 35 videos each) and, for the child's search, YouTube Kids' own search (`server/src/youtubeKids.ts`). Each list is kept 3 h. Every video then passes the rules (`server/src/kids.ts`); what the rules cannot settle waits for the AI (`kidsScreen.ts`) and is hidden until then | The same YouTube lookup as the YouTube app (`POST /api/kids/play`, which checks the rules again and adds the parts to skip) | Always the relay, into a plain `<video>` through Media Source Extensions |
 
 On the server, a feed is filled into a stock (`server/src/reservoir.ts`) rather than inside a
 request, and an item leaves the stock once all its play URLs are within 2 minutes of expiring. Search results,
@@ -1248,7 +1248,8 @@ the only source. The server decides what a child may see; the kids page only sho
 passwords: approving a channel, its row on the kids screen, playback (720p with sound), seeking,
 the remote's keys sent from a keyboard, the AI check of one video and of a search word's results
 with the real Gemini key, the jump over the marked parts, the kids sign-in and what a kids device
-is refused. **Not tried: a real Samsung TV, an iPad, the VM** (the VM has no `GEMINI_API_KEY` yet).
+is refused; the YouTube Kids switch (its four rows, the child's search, playing what it found).
+**Not tried: a real Samsung TV, an iPad, the VM** (the VM has no `GEMINI_API_KEY` yet).
 
 ### Signing a device in as a child
 
@@ -1266,14 +1267,50 @@ In this order, cheapest first (`decide()` in `server/src/kids.ts`); the first ru
 | 1 | The parent approved or blocked this one video | nothing |
 | 2 | Its channel is blocked; or a blocked word is in its title, description, tags or channel name (whole words, any case); or it is longer than the longest video allowed | nothing |
 | 3 | Its channel is approved (the whitelist): shown without a check. If a parent had the AI check that very video and it found something, that finding stands | nothing |
-| 4 | "Approved channels only" is chosen: everything else is hidden | nothing |
-| 5 | The AI has already judged it under the current list of things to check | nothing (kept in `kids.json`) |
-| 6 | Its channel earned trust: its last 10 checked videos were all fine. Then only 1 in 5 of its videos is checked (which ones is fixed by the video id). One flagged video ends the trust | nothing for 4 in 5 |
-| 7 | Otherwise it waits for the AI and is hidden until it has a verdict | one AI check |
+| 4 | "Everything that is in YouTube Kids" is switched on and YouTube Kids named this video (on its home screen or in a search): shown without a check, in "Approved channels only" too. A finding of the AI on that very video stands, as in rule 3 | nothing |
+| 5 | "Approved channels only" is chosen: everything else is hidden | nothing |
+| 6 | The AI has already judged it under the current list of things to check | nothing (kept in `kids.json`) |
+| 7 | Its channel earned trust: its last 10 checked videos were all fine. Then only 1 in 5 of its videos is checked (which ones is fixed by the video id). One flagged video ends the trust | nothing for 4 in 5 |
+| 8 | Otherwise it waits for the AI and is hidden until it has a verdict | one AI check |
 
 A video that cannot be checked (the AI is not set up, Google's limit is reached, three failed tries)
 stays hidden: the design fails closed. `POST /api/kids/play` runs the same decision again at the
 moment of playing, and answers only for videos the server itself listed or a parent approved.
+
+### Everything that is in YouTube Kids (`server/src/youtubeKids.ts`)
+
+A switch on the Parental controls page, off by default (built 2026-12-07). With it on, a child may
+watch whatever YouTube Kids itself offers, with no AI check and no waiting:
+
+- **Rows.** YouTube Kids' home screen becomes rows on the kids screen: Shows, Music, Learning,
+  Explore (about 35 videos each, a different pick each time the list is read).
+- **Search.** When "The child may search" is on too, the child's search is sent to YouTube Kids'
+  own search instead of YouTube's; its results (about 20) are shown at once.
+- **Age.** The child's age picks YouTube Kids' age group: 4 and under (Preschool), 5 to 8
+  (Younger), 9 to 12 (Older); no age given means Younger. The groups give different results.
+- **What still applies:** the parent's block of one video, blocked channels, blocked words and the
+  longest video (rules 1 and 2). The AI is not asked for these videos.
+
+How it works: YouTube Kids' web page talks to `POST https://www.youtubekids.com/youtubei/v1/search`
+and `/browse` as the client `WEB_KIDS` (client name 76), as a guest, with the age group and
+`kidsNoSearchMode` off in `context.client.kidsAppInfo`. The server asks the same (no browser, no
+sign-in, under 1 s). Home is `browseId: FEkids_home`; the first answer holds the first category,
+the others are asked for through each anchor's own `browseEndpoint`.
+
+**"In YouTube Kids" means "YouTube Kids named it to this server".** YouTube Kids' player endpoint
+refuses every video for the server ("The page needs to be reloaded"), so one video cannot be asked
+about. The server keeps the ids it was given (`catalog` in `kids.json`, up to 8000, forgotten after
+60 days); a video YouTube Kids never named stays under the other rules.
+
+**What this switch gives up.** YouTube Kids' choice is made by YouTube's machines, and it is known
+to let things through. With the switch on, the list of things the child should not see is not
+applied to these videos. Blocked words and blocked channels are.
+
+**Playing.** Most YouTube Kids videos are marked "made for kids", which is the slow route of the
+YouTube lookup (see [Videos marked "made for kids"](#youtube-guest-mode)): 7 to 12 s on the VM, one
+at a time. On the development PC (no Deno) they do not play at all; the videos of YouTube Kids
+that are not marked that way played there at 720p within 0.2 s. When a video cannot be played, the
+kids screen says "This video cannot be played right now" and the reason goes to the server's log.
 
 ### The AI check (`server/src/kidsScreen.ts`, `kidsGemini.ts`)
 
@@ -1313,7 +1350,8 @@ blocked words are the reliable part; "Approved channels only" uses nothing else.
 ### The kids screen (`client/kids.html`, `client/src/kids/`)
 
 Rows of large tiles: "For you" (a mix), "Watch again", one row per approved channel, one per search
-word, "Picked for you" (single videos a parent approved). Everything works with a remote's arrows,
+word, YouTube Kids' categories when that switch is on, "Picked for you" (single videos a parent
+approved). Everything works with a remote's arrows,
 OK and Back (Samsung's key codes for Back, Play, Pause, Rewind and Forward are handled), with touch
 and with a mouse. In the player, Left and Right move 10 s, OK pauses, Back closes; the parts to
 skip are dark on the progress bar and "Skipped a part" shows when one is jumped. At the end of a
@@ -1326,8 +1364,8 @@ Extensions: Samsung TVs from about 2019 on (Tizen 5.0). A 2017 or 2018 model wil
 
 ### The Parental controls (`client/parent.html`, `client/src/parent/`)
 
-The kids password; what is shown (approved channels only, or plus screened videos); the child's
-age; the longest video; channels to approve or block (typed as `@name`, a channel's address, or
+The kids password; what is shown (approved channels only, or plus screened videos); whether
+everything in YouTube Kids is allowed; the child's age; the longest video; channels to approve or block (typed as `@name`, a channel's address, or
 the address of one of its videos); blocked words; the things the child should not see; search
 words; one video to approve, block or have checked now; the AI's state (requests and minutes of
 video today, what is waiting, a pause and its reason); and the lists: blocked and shortened videos
@@ -1338,7 +1376,8 @@ and each channel's record. Every video in a list can be approved or blocked, and
 
 `server/src/kids.ts` (rules, verdicts, history, the kids password: one JSON file, `kids.json`
 beside the other data, `KIDS_FILE` overrides the path), `kidsScreen.ts` (captions, the queue, the
-prompts), `kidsGemini.ts` (the Gemini calls, the daily counts), `kidsRoutes.ts` (the lists and the
+prompts), `kidsGemini.ts` (the Gemini calls, the daily counts), `youtubeKids.ts` (YouTube Kids'
+home screen and search), `kidsRoutes.ts` (the lists and the
 routes `/api/kids/…` and `/api/parent/kids…`), `shared/kids.ts` (types). Checks: section 2k of
 `npm test` (offline).
 

@@ -3,8 +3,9 @@
  * device signed in with the kids password) and of the Parental controls page (/api/parent/kids,
  * parents only; auth.ts keeps a kids device out of everything that is not listed there).
  *
- * Sources (YouTube only): the newest videos of every approved channel, and - in mode "screened" -
- * the results of the parent's search words. Each list is read by yt-dlp / YouTube's search in the
+ * Sources (YouTube only): the newest videos of every approved channel, - in mode "screened" - the
+ * results of the parent's search words, and - with the "everything in YouTube Kids" switch on -
+ * YouTube Kids' home screen (youtubeKids.ts). Each list is read by yt-dlp / YouTube's search in the
  * background, one at a time, kept three hours (on disk too: a restart shows the rows at once) and
  * served older than that while a fresh one is read. Every video of a list then goes through
  * decide() (kids.ts): allowed ones are offered, undecided ones are put in line for the AI
@@ -20,10 +21,11 @@ import type { KidsChannel, KidsChannelRequest, KidsHomeResponse, KidsMeResponse,
 import type { FeedItem } from '../../shared/types';
 import { isSitePassword, requestRole, sitePasswordOn } from './auth';
 import { sharedJob } from './jobs';
-import { decide, findWord, kidsChannelRecords, kidsCounts, kidsFailed, kidsHistory, kidsPasswordSet, kidsReview, kidsRules, knownVideo, learnChannel, noteRuleBlock, noteWatched, parseChannelRef, patchRules, rememberVideo, sameChannel, setChannel, setKidsPassword, setParentVerdict, type KidsCandidate } from './kids';
+import { decide, findWord, kidsChannelRecords, kidsCounts, kidsFailed, kidsHistory, kidsPasswordSet, kidsReview, kidsRules, knownVideo, learnChannel, noteKidsCatalog, noteRuleBlock, noteWatched, parseChannelRef, patchRules, rememberVideo, sameChannel, setChannel, setKidsPassword, setParentVerdict, type KidsCandidate } from './kids';
 import { GeminiError, geminiConfigured } from './kidsGemini';
 import { enqueue, kidsAiStatus, screenNow, screenWaiting } from './kidsScreen';
 import { entryToFeedItem, resolveYouTube, searchYouTube, youTubeVideoId, YouTubeError } from './youtube';
+import { corpusForAge, youtubeKidsHome, youtubeKidsSearch, type KidsCorpus, type YoutubeKidsRow } from './youtubeKids';
 import { playerAnswerRaw } from './youtubePlayer';
 import { ytdlpInfo } from './ytdlp';
 
@@ -41,13 +43,17 @@ let log: (m: string) => void = () => undefined;
 interface Source {
   key: string;
   title: string;
-  kind: 'channel' | 'search';
+  kind: 'channel' | 'search' | 'ytkids';
   channel?: KidsChannel;
   q?: string;
+  /** YouTube Kids' age group (kind ytkids) */
+  corpus?: KidsCorpus;
 }
 
 interface Listing {
   items: KidsCandidate[];
+  /** YouTube Kids' home screen: its categories, one row each (kind ytkids) */
+  rows?: YoutubeKidsRow[];
   askedAt: number;
   error?: string;
 }
@@ -86,12 +92,24 @@ function sources(): Source[] {
   const r = kidsRules();
   const out: Source[] = r.approvedChannels.map((c) => ({ key: `kids-ch-${c.id || `@${(c.handle || '').toLowerCase()}`}`, title: c.name, kind: 'channel' as const, channel: c }));
   if (r.mode === 'screened') for (const q of r.searches) out.push({ key: `kids-q-${q.toLowerCase()}`, title: q, kind: 'search', q });
+  if (r.youtubeKids) {
+    const corpus = corpusForAge(r.childAge);
+    out.push({ key: `kids-yk-home-${corpus.toLowerCase()}`, title: 'YouTube Kids', kind: 'ytkids', corpus });
+  }
   return out;
 }
 
 async function load(s: Source): Promise<void> {
   const prev = listings.get(s.key);
   try {
+    if (s.kind === 'ytkids') {
+      const rows = await sharedJob<YoutubeKidsRow[]>(s.key, () => youtubeKidsHome(s.corpus!, log), { freshMs: FRESH_MS, keepMs: KEEP_MS, persist: true, log });
+      const all = rows.flatMap((r) => r.items);
+      noteKidsCatalog(all.map((v) => v.id));
+      listings.set(s.key, { items: all, rows, askedAt: Date.now() });
+      for (const v of all) listed.set(v.id, v);
+      return;
+    }
     const items = await sharedJob<KidsCandidate[]>(
       s.key,
       async () => {
@@ -163,10 +181,14 @@ function home(): KidsHomeResponse {
   const rows: KidsRow[] = [];
   const perSource: KidsVideo[][] = [];
   for (const s of sources()) {
-    const items = allowedOf(listings.get(s.key)?.items || [], true).slice(0, ROW_MAX);
-    if (!items.length) continue;
-    perSource.push(items);
-    rows.push({ title: s.title, items });
+    const l = listings.get(s.key);
+    // YouTube Kids' home screen is several rows (its categories); every other source is one
+    for (const part of s.kind === 'ytkids' ? l?.rows || [] : [{ title: s.title, items: l?.items || [] }]) {
+      const items = allowedOf(part.items, true).slice(0, ROW_MAX);
+      if (!items.length) continue;
+      perSource.push(items);
+      rows.push({ title: part.title, items });
+    }
   }
   // single videos a parent approved that no row shows
   const shown = new Set(rows.flatMap((x) => x.items.map((v) => v.id)));
@@ -196,7 +218,7 @@ function home(): KidsHomeResponse {
   const all = [...top, ...rows];
   let notice: string | undefined;
   if (!all.length && !loading) {
-    if (!r.approvedChannels.length && !(r.mode === 'screened' && r.searches.length)) notice = 'No channels are approved yet. A parent can add some under Parental controls.';
+    if (!r.approvedChannels.length && !(r.mode === 'screened' && r.searches.length) && !r.youtubeKids) notice = 'No channels are approved yet. A parent can add some under Parental controls.';
     else if (screenWaiting().length) notice = 'Videos are being checked. They appear here as soon as they are ready.';
     else notice = 'Nothing to show right now.';
   }
@@ -275,8 +297,10 @@ export function registerKids(app: FastifyInstance, limit: { config: { rateLimit:
       return out;
     } catch (e) {
       const err = e as Error;
+      // the reason is for the log (and /api/log); a child's screen gets one plain sentence
       req.log.warn({ err: err.message, id }, 'kids play failed');
-      return reply.code(e instanceof YouTubeError ? e.status : 502).send({ error: err.message });
+      log(`kids: ${id} could not be played: ${err.message}`);
+      return reply.code(e instanceof YouTubeError ? e.status : 502).send({ error: 'This video cannot be played right now' });
     }
   });
 
@@ -296,8 +320,12 @@ export function registerKids(app: FastifyInstance, limit: { config: { rateLimit:
     // a search for a blocked word finds nothing (and is not sent to YouTube)
     if (findWord(q, r.blockedWords)) return { items: [], waiting: 0 };
     try {
-      const res = await searchYouTube(q, 0, log);
-      const items = res.items.map(toCandidate);
+      let items: KidsCandidate[];
+      if (r.youtubeKids) {
+        // YouTube Kids' own search: what it finds is in its catalog, and shown at once
+        items = await youtubeKidsSearch(q, corpusForAge(r.childAge), log);
+        noteKidsCatalog(items.map((v) => v.id));
+      } else items = (await searchYouTube(q, 0, log)).items.map(toCandidate);
       for (const v of items) listed.set(v.id, v);
       const before = screenWaiting().length;
       const allowed = allowedOf(items, r.mode === 'screened');

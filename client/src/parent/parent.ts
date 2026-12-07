@@ -199,7 +199,7 @@ function skipsList(skips: KidsSkip[] | undefined): HTMLElement | undefined {
   return ul;
 }
 
-const DECIDED_BY: Record<string, string> = { parent: 'you', whitelist: 'approved channel', rule: 'a rule', ai: 'the AI', trust: 'trusted channel' };
+const DECIDED_BY: Record<string, string> = { parent: 'you', whitelist: 'approved channel', rule: 'a rule', ai: 'the AI', trust: 'trusted channel', youtubekids: 'YouTube Kids' };
 
 function verdictLine(v: KidsVerdict): HTMLElement {
   const p = node('p', 'par-video-why');
@@ -302,6 +302,7 @@ function draw(s: KidsParentState): void {
   setIfIdle($<HTMLInputElement>('maxInput'), r.maxMinutes ? String(r.maxMinutes) : '');
   $<HTMLInputElement>('baselineBox').checked = r.baseline;
   $<HTMLInputElement>('searchBox').checked = r.allowSearch;
+  $<HTMLInputElement>('ytKidsBox').checked = r.youtubeKids;
   $<HTMLInputElement>('trustBox').checked = r.earnTrust;
 
   const signin = $('signinText');
@@ -324,7 +325,7 @@ function draw(s: KidsParentState): void {
 
   $('approvedCount').textContent = r.approvedChannels.length ? `(${r.approvedChannels.length})` : '';
   $('blockedCount').textContent = r.blockedChannels.length ? `(${r.blockedChannels.length})` : '';
-  channelChips(r.approvedChannels, $('approvedList'), 'None yet. With no approved channel and no search words, the kids screen is empty.');
+  channelChips(r.approvedChannels, $('approvedList'), r.youtubeKids ? 'None yet. The kids screen shows YouTube Kids.' : 'None yet. With no approved channel and no search words, the kids screen is empty.');
   channelChips(r.blockedChannels, $('blockedList'), 'None.');
   wordChips(r.blockedWords, $('wordList'), 'None.', 'blockedWords');
   wordChips(r.searches, $('searchList'), 'None.', 'searches');
@@ -393,6 +394,7 @@ for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="mod
 }
 $<HTMLInputElement>('baselineBox').addEventListener('change', (e) => void saveRules({ baseline: (e.target as HTMLInputElement).checked }));
 $<HTMLInputElement>('searchBox').addEventListener('change', (e) => void saveRules({ allowSearch: (e.target as HTMLInputElement).checked }));
+$<HTMLInputElement>('ytKidsBox').addEventListener('change', (e) => void saveRules({ youtubeKids: (e.target as HTMLInputElement).checked }));
 $<HTMLInputElement>('trustBox').addEventListener('change', (e) => void saveRules({ earnTrust: (e.target as HTMLInputElement).checked }));
 
 /** A number field: saved when it is left or Enter is pressed; empty means "not set". */
