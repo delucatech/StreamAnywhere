@@ -325,7 +325,9 @@ window.addEventListener('resize', applyLayout);
 {
   const wide = applyLayout();
   // The screen this page runs on, once per load (server log): sizes the layout rules for the car.
-  void api.report({ kind: 'screen', ok: true, connection: 'local', renderer: playerMode.mode, platform: P.id, detail: `${window.innerWidth}x${window.innerHeight} css px, dpr ${window.devicePixelRatio}, screen ${screen.width}x${screen.height}, layout ${wide ? 'wide' : 'phone'} (${layoutPick})`, page: location.pathname + location.search, ua: navigator.userAgent });
+  // "exactly": the window with its fractions (innerHeight is a whole number; the car's is not, at dpr 1.96).
+  const box = el.app.getBoundingClientRect();
+  void api.report({ kind: 'screen', ok: true, connection: 'local', renderer: playerMode.mode, platform: P.id, detail: `${window.innerWidth}x${window.innerHeight} css px (exactly ${+box.width.toFixed(3)}x${+box.height.toFixed(3)}), dpr ${window.devicePixelRatio}, screen ${screen.width}x${screen.height}, layout ${wide ? 'wide' : 'phone'} (${layoutPick})`, page: location.pathname + location.search, ua: navigator.userAgent });
 }
 
 /** Preferences are kept per platform (the TikTok key predates the launcher) */
@@ -3865,6 +3867,13 @@ const SWIPE_SHARE = 0.2;
 const FLICK_SPEED = 0.45;
 /** Pointer movement below this is a tap / click, not a drag. */
 const SLOP = 6;
+/**
+ * The height of one panel as the browser lays it out, fractions included (never offsetHeight, which
+ * is rounded). A window need not be a whole number of CSS pixels tall (a screen scaled by 1.5, a
+ * zoomed page), and then a panel is e.g. 679.33 px: counted as 679, every video came to rest a
+ * third of a pixel lower than the one before - after ten the previous video showed as a sliver on
+ * top and the seek bar was below the edge (seen in the car, 2026-12-15).
+ */
 let itemH = 1;
 let padTop = 0;
 /** The panel the track rests on (= state.active once a move is decided). */
@@ -3875,17 +3884,27 @@ let offset = 0;
 /** Reads the panel height and the centring pad; true when they changed. */
 function measure(): boolean {
   const first = el.track.firstElementChild as HTMLElement | null;
-  const h = Math.max(1, first?.offsetHeight || el.feed.clientHeight);
-  const pad = Math.max(0, Math.round((el.feed.clientHeight - h) / 2));
+  const feedH = el.feed.getBoundingClientRect().height || el.feed.clientHeight;
+  const h = Math.max(1, first?.getBoundingClientRect().height || first?.offsetHeight || feedH);
+  const pad = Math.max(0, (feedH - h) / 2);
   if (h === itemH && pad === padTop) return false;
   itemH = h;
   padTop = pad;
   return true;
 }
+/**
+ * The track's translation with panel `idx` in view, `by` px off its resting place - on a whole
+ * device pixel, like the panel's own edge inside the track (the browser paints it on the nearest
+ * one): the panel in view lands exactly on the window's edge and its picture is not resampled.
+ */
+function trackY(idx: number, by = 0): number {
+  const r = window.devicePixelRatio || 1;
+  return -Math.round((idx * itemH - padTop - by) * r) / r;
+}
 function placeTrack(animate: boolean): void {
   const from = animate ? renderedY() : 0;
   el.track.classList.toggle('snapping', animate);
-  el.track.style.transform = `translate3d(0, ${padTop - trackIdx * itemH + offset}px, 0)`;
+  el.track.style.transform = `translate3d(0, ${trackY(trackIdx, offset)}px, 0)`;
   placeActions(animate, from);
 }
 /** Puts the track on a panel at once (a reload). */
@@ -3903,7 +3922,7 @@ function snapTo(idx: number): void {
   trackIdx = idx;
   offset = 0;
   el.track.classList.add('snapping');
-  el.track.style.transform = `translate3d(0, ${padTop - trackIdx * itemH}px, 0)`;
+  el.track.style.transform = `translate3d(0, ${trackY(trackIdx)}px, 0)`;
   setActive(idx);
   placeActions(true, from);
 }
@@ -3980,8 +3999,8 @@ function placeActions(animate: boolean, from: number): void {
   }
   clearTimeout(actionsRestTimer);
   actionsRestTimer = 0;
-  const restOf = (i: number): number => padTop - i * itemH;
-  const to = padTop - trackIdx * itemH + offset;
+  const restOf = (i: number): number => trackY(i);
+  const to = trackY(trackIdx, offset);
   el.actionsWrap.classList.add('moving');
   if (!animate) {
     // held: the column is as far off its place as its video, and the neighbour showing brings its own
@@ -4089,7 +4108,7 @@ window.addEventListener('pointermove', (e) => {
     gesture.axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
     if (gesture.axis !== 'y') return;
     // grabbed: the track stops where it is (mid-snap too) and follows the pointer from there
-    offset = renderedY() - (padTop - trackIdx * itemH);
+    offset = renderedY() - trackY(trackIdx);
     gesture.base = offset;
     el.track.classList.remove('snapping');
     el.feed.classList.add('dragging');
