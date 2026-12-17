@@ -885,6 +885,12 @@ async function reservoirChecks(): Promise<void> {
     check('stale batch skips items whose play URLs expired', !!sb && sb.map((i) => i.id).join() === 'e2,e3', { ids: sb?.map((i) => i.id) });
     check('stale batch drops a cover whose CDN URL expired, keeps a live one', !!sb && sb[0].cover === undefined && typeof sb[1].cover === 'string', { covers: sb?.map((i) => i.cover) });
     check('nothing playable left in the batch -> no stale answer', staleBatch('test-expired') === undefined);
+    // `resolvable` (TikTok's For You for a viewer with an empty screen): that many expired items go out
+    // without play URLs, to be looked up on the viewer's page - the account's own videos, not the guest feed.
+    rememberBatch('test-bare', [fakeItem('b1', secs - 10), fakeItem('b2', secs + 3600), fakeItem('b3', secs - 10), fakeItem('b4', secs - 10)]);
+    const bare = staleBatch('test-bare', 6, { resolvable: 2 });
+    check('stale batch with `resolvable` hands out that many expired items too', !!bare && bare.map((i) => i.id).join() === 'b1,b2,b3', { ids: bare?.map((i) => i.id) });
+    check('an expired item goes out without play URLs, a live one keeps its own', !!bare && bare[0].formats.length === 0 && bare[1].formats.length > 0 && bare[2].formats.length === 0, { formats: bare?.map((i) => i.formats.length) });
     resetLastBatches();
   }
   const staleFile = path.join(lastFeedDir(), 'test-stale.json');

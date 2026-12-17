@@ -141,7 +141,7 @@ export function hasBatch(key: string): boolean {
  * The next few remembered items for a feed that has nothing ready, or undefined once they are
  * used up (then the caller waits for the source as before).
  */
-export function staleBatch(key: string, count = STALE_BATCH): FeedItem[] | undefined {
+export function staleBatch(key: string, count = STALE_BATCH, opts: { resolvable?: number } = {}): FeedItem[] | undefined {
   const s = load(key);
   if (!s) return undefined;
   const from = cursor.get(key) || 0;
@@ -149,12 +149,20 @@ export function staleBatch(key: string, count = STALE_BATCH): FeedItem[] | undef
   const now = Date.now();
   const items: FeedItem[] = [];
   let at = from;
+  let bare = 0;
   // Expired items (nothing playable left) are skipped, not served: the viewer would wait for a
-  // resolve of each one anyway, behind the fill that is running.
+  // resolve of each one anyway, behind the fill that is running. `resolvable`: up to that many of
+  // them go out all the same, without play URLs (the viewer's page looks each one up when it comes
+  // up) - for a feed whose only other choice is an empty screen, and whose lookups are quick
+  // (TikTok's For You: a signed-in viewer is never handed the guest feed instead).
   for (; at < s.items.length && items.length < count; at++) {
     const it = s.items[at];
     const formats = it.formats.map((f) => usableFormat(f, now)).filter((f): f is MediaFormat => Boolean(f));
     if (formats.length) items.push(withFreshCover({ ...it, formats }, now));
+    else if (bare < (opts.resolvable || 0) && it.canonicalUrl) {
+      bare++;
+      items.push(withFreshCover({ ...it, formats: [] }, now));
+    }
   }
   cursor.set(key, at);
   return items.length ? items : undefined;

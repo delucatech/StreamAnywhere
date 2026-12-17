@@ -1710,6 +1710,9 @@ window.setInterval(() => {
 
 /** Consecutive failed status polls; the last known status is kept meanwhile (a blip must not end the live view) */
 let sessionPollFailures = 0;
+/** The last sign-in check got no answer from the server at all (see watchSession) */
+let sessionUnreachable = false;
+let sessionWatchTimer = 0;
 const SESSION_POLL_GIVE_UP = 90; // ~3 minutes of 2 s polls
 /** The account the server reported signed in on the last visit: the next visit asks for For You straight away. */
 const SIGNED_KEY = `streamanywhere.signedin.${P.id}`;
@@ -1723,7 +1726,8 @@ function lastSignedIn(): boolean {
 function rememberSignedIn(s: SessionStatus | undefined): void {
   try {
     if (s?.state === 'logged_in') localStorage.setItem(SIGNED_KEY, s.username || '1');
-    else if (s && s.supported && s.state !== 'login_pending' && !s.probing) localStorage.removeItem(SIGNED_KEY);
+    // (a check that got no answer is not a sign-out: what this device knew about the account stays)
+    else if (s && s.supported && s.state !== 'login_pending' && !s.probing && !s.checkFailed) localStorage.removeItem(SIGNED_KEY);
   } catch {
     /* storage unavailable */
   }
@@ -1748,6 +1752,10 @@ async function refreshSession(announce = false, recheck = false): Promise<Sessio
     state.session = answer;
     noteAccount(answer.account);
     sessionPollFailures = 0;
+    sessionUnreachable = false;
+    // The server could not check the saved sign-in (no answer from the platform): that is not a
+    // sign-out, and it tries again by itself - asked again later, so the account's feed follows.
+    watchSession(answer.checkFailed && !answer.probing ? 30_000 : 0);
     rememberSignedIn(state.session);
     if (state.session.state === 'logged_in') {
       signedOutPanelShown = false;
@@ -1767,7 +1775,8 @@ async function refreshSession(announce = false, recheck = false): Promise<Sessio
       // The profile check finished without a session: Explore for this visit; the saved preference
       // is kept so the next visit with a signed-in server goes back to the account's feed.
       restoreForYou = false;
-      if (P.loginRequired) void openSessionPanel();
+      if (state.session.checkFailed) toast(`The server could not check your saved ${P.name} sign-in yet – it keeps trying`, false, 5000);
+      else if (P.loginRequired) void openSessionPanel();
       else if (state.session.supported) toast(`Sign in (Profile) to see your ${P.tabs.foryou} feed; showing ${P.tabs.explore} meanwhile.`, false, 5000);
     }
     return state.session;
@@ -1783,8 +1792,29 @@ async function refreshSession(announce = false, recheck = false): Promise<Sessio
     }
     state.session = { supported: false, state: 'unsupported', error: `Server unreachable: ${errMsg(e)}` };
     renderSession();
+    // No answer is not "no account": asked again (a restarting or starved server answers in a while),
+    // so the account's name and feed appear without the page being opened again. Until 2026-12-17
+    // nothing asked again, and a signed-in viewer stayed on the guest feed for the whole visit.
+    sessionUnreachable = true;
+    if (sessionPollFailures < SESSION_POLL_GIVE_UP) watchSession(Math.min(30_000, 3000 * sessionPollFailures));
     return undefined;
   }
+}
+
+/**
+ * Asks for the sign-in status again in `ms` (0 = no longer needed) while it is not known: the server
+ * did not answer, or it could not check the saved sign-in. What follows from the answer (the
+ * account's feed instead of the guest one) is refreshSession's business.
+ */
+function watchSession(ms: number): void {
+  clearTimeout(sessionWatchTimer);
+  if (!ms) return;
+  sessionWatchTimer = window.setTimeout(() => {
+    if (!sessionUnreachable && !(state.session?.checkFailed && !state.session.probing)) return;
+    void refreshSession().then((s) => {
+      if (s?.probing || s?.state === 'login_pending') pollSession();
+    });
+  }, ms);
 }
 
 async function openSessionPanel(): Promise<void> {
@@ -2085,12 +2115,19 @@ function showRetryStatus(delayMs: number): void {
     // (wide screens) can always say when the next try is.
     if (!viewerWaiting() && !el.app.classList.contains('wide')) return hideLoading();
     const n = state.entries.length;
-    showLoading(
-      n ? `${n} videos loaded · no new ones yet` : `${P.name} returned no videos for ${sourceLabel()}`,
-      n
-        ? `${P.name} limits how fast it hands out videos · next try in ${left} s\n${aheadCount() ? `${aheadCount()} still to watch` : 'none left to watch yet'}`
-        : `Retrying in ${left} s… (${P.name} limits how fast it hands out videos)`,
-    );
+    // The server is still checking the saved sign-in (its answer to the last request): that is the wait, not a limit.
+    if (signInCheckPending)
+      showLoading(
+        n ? `${n} videos loaded · your ${P.name} sign-in is being checked` : `Checking your saved ${P.name} sign-in on the server`,
+        `The server asks ${P.name} who is signed in (its browser may still be starting) · next try in ${left} s`,
+      );
+    else
+      showLoading(
+        n ? `${n} videos loaded · no new ones yet` : `${P.name} returned no videos for ${sourceLabel()}`,
+        n
+          ? `${P.name} limits how fast it hands out videos · next try in ${left} s\n${aheadCount() ? `${aheadCount()} still to watch` : 'none left to watch yet'}`
+          : `Retrying in ${left} s… (${P.name} limits how fast it hands out videos)`,
+      );
     if (left <= 0) clearInterval(loadingTicker);
   };
   render();
@@ -2516,6 +2553,8 @@ async function fetchBatch(): Promise<{ items: FeedItem[]; warnings: string[]; ha
 
 /** The sign-in panel was opened because the For You feed reported a missing session (once per sign-out) */
 let signedOutPanelShown = false;
+/** The last feed request was answered "the saved sign-in is still being checked" (the wait between tries says so) */
+let signInCheckPending = false;
 
 /** Videos per request: the server answers from its stock, and a bigger batch costs TikTok the same call. */
 const BATCH = 30;
@@ -2544,6 +2583,7 @@ async function loadMore(): Promise<number> {
   let superseded = false;
   try {
     const r = await fetchBatch();
+    signInCheckPending = false;
     // These videos are another account's than the ones on this device (it was switched elsewhere):
     // noteAccount drops those and empties the screen, and the batch is asked for again.
     if (gen !== state.generation || noteAccount(r.account)) {
@@ -2587,6 +2627,7 @@ async function loadMore(): Promise<number> {
     // The server is still checking the saved sign-in (a browser start on the small VM can take a
     // minute): not a sign-out – keep asking, and say so once instead of an error.
     const pending = code === 'tiktok_session_pending';
+    signInCheckPending = pending;
     // A sign-out by the server's code; by the message only for a server without codes (an old build)
     const signedOut = code ? /_not_signed_in$/.test(code) : /not signed in|session|sign in|needs a sign-in/i.test(msg) && !/could not be checked|still being checked|retrying shortly/i.test(msg);
     console.warn('[feed] batch failed:', msg);
@@ -4215,27 +4256,17 @@ startAppUpdates({ canReload: () => !state.started && !leaving });
 void (async () => {
   const wanted: FeedSource = wantsForYou() ? 'foryou' : 'explore';
   const savedForYou = prefs.source === 'foryou';
+  // The server reported this account signed in the last time this device asked (here or on the home screen).
+  const known = lastSignedIn();
   // The page was closed (the car's browser does that when another app opens): the saved feed of the
   // tab this visit would show plays on at once, without waiting for the server or the session check.
-  // Explore is what shows first anyway (For You follows once the server confirms the account), and on a
+  // A saved Explore feed too, on a device that knows of no account (Explore is what shows first there
+  // anyway) - not on one whose account is signed in: its feed is For You, and the guest videos saved
+  // by an earlier visit that found the server restarting must not come back (2026-12-17). On a
   // sign-in-only platform either tab needs the account, so those restore too.
   const saved = loadResume();
-  const restored = !!saved && (saved.source === wanted || saved.source === 'explore' || P.loginRequired) && restoreFeed(saved);
+  const restored = !!saved && (saved.source === wanted || P.loginRequired || (saved.source === 'explore' && !known)) && restoreFeed(saved);
   const restoredFrom = restored ? saved!.source : undefined;
-  // Explore first, For You once the account is confirmed – except on a sign-in-only platform, where
-  // either tab needs the account, and for an account the server reported signed in last time
-  // (trusted: For You is asked for straight away; the server's earlier For You videos come at once).
-  const trusted = !P.loginRequired && savedForYou && !restored && wanted === 'foryou' && lastSignedIn();
-  if (savedForYou && !restored && !P.loginRequired && !trusted) {
-    prefs.source = 'explore';
-    renderSourceUi();
-  }
-  // The first batch is asked for at once, before the session check: the server answers with
-  // earlier videos when it has nothing ready, or with "not signed in" (which opens the sign-in panel).
-  // On a sign-in-only platform, and for a trusted account, that batch is the account's feed, like a
-  // restored one (onSignedIn keeps it).
-  const feedReady: Promise<unknown> = restored ? Promise.resolve() : loadMore();
-  if ((P.loginRequired && !restored) || trusted) restoredSource = prefs.source;
   let resuming = false;
   try {
     resuming = localStorage.getItem(SIGNIN_KEY) === '1';
@@ -4247,7 +4278,29 @@ void (async () => {
     el.session.classList.remove('hidden');
     el.sessionText.innerHTML = `<b>Resuming your ${esc(P.name)} sign-in…</b>\nChecking where it stands on the server.`;
   }
-  const s = await refreshSession();
+  const sessionAsked = refreshSession();
+  // Which feed the first batch is: For You for an account this device knows as signed in (trusted:
+  // asked for straight away, whatever tab an earlier visit left in the settings; the server's earlier
+  // For You videos come at once) and on a sign-in-only platform, where either tab needs the account.
+  // A device that knows of no account asks the server first - the answer says at once whether there
+  // is one (the check of a saved sign-in runs on behind it) - and waits a moment for it, so that a
+  // signed-in account's first videos are its own and not the guest feed's. No answer in that time,
+  // or no account: Explore, and For You once the server confirms the account.
+  let trusted = !P.loginRequired && !restored && wanted === 'foryou' && known;
+  if (!trusted && !P.loginRequired && !restored && wanted === 'foryou') {
+    const early = await Promise.race([sessionAsked, new Promise<undefined>((r) => window.setTimeout(() => r(undefined), 2500))]);
+    trusted = early?.state === 'logged_in';
+  }
+  if (trusted) prefs.source = 'foryou';
+  else if (savedForYou && !restored && !P.loginRequired) prefs.source = 'explore';
+  renderSourceUi();
+  // The first batch is asked for at once, before the session check has settled: the server answers with
+  // earlier videos when it has nothing ready, or with "not signed in" (which opens the sign-in panel).
+  // On a sign-in-only platform, and for a trusted account, that batch is the account's feed, like a
+  // restored one (onSignedIn keeps it).
+  const feedReady: Promise<unknown> = restored ? Promise.resolve() : loadMore();
+  if ((P.loginRequired && !restored) || trusted) restoredSource = prefs.source;
+  const s = await sessionAsked;
   // The server's accounts (TikTok): the profile icon becomes a picker when there is more than one.
   void refreshAccounts();
   if (s?.state === 'login_pending') {
@@ -4305,7 +4358,13 @@ void (async () => {
       // over when the server reports the sign-in, or settles on Explore when it reports none.
       restoreForYou = true;
       pollSession();
-    } else if (savedForYou && state.session?.supported) {
+    } else if (state.session?.checkFailed) {
+      // The server could not check the saved sign-in (no answer from the platform) and tries again by
+      // itself: not a sign-out. An account this device knows keeps asking for its own feed (the server
+      // answers "still being checked" meanwhile); refreshSession switches a guest feed over when the
+      // account is confirmed.
+      toast(`The server could not check your saved ${P.name} sign-in yet – it keeps trying`, false, 5000);
+    } else if ((savedForYou || prefs.source === 'foryou') && state.session?.supported) {
       // No session on the server: Explore for this visit. The saved preference is not touched, so a
       // server that is restarting (unreachable right now) cannot pin the account to Explore.
       toast(`Sign in (Profile) to see your ${P.tabs.foryou} feed; showing ${P.tabs.explore} meanwhile.`, false, 5000);

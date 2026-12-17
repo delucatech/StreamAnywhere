@@ -30,7 +30,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FeedItem, LoginMode, SessionInputRequest, SessionStatus, TikTokAccount } from '../../shared/types';
 import { exploreApiUrl, FeedError, isTikTokAd, itemToFeedItem, parseExploreBody, type ExploreResult } from './feed';
-import { rememberBatch, staleBatch } from './lastBatch';
+import { rememberBatch, reviveItems, staleBatch } from './lastBatch';
 import { getProgress } from './progress';
 import { say } from './activity';
 import { accountDirect, accountProfileDir, accountRecord, accountRecords, activeAccountId, activeProfileDir, cookieMap, createAccount, directAllowed, forgetAccountIdentity, loadAccountCookies, MAIN_ACCOUNT, noteDirect, parseTikTokCookies, rememberAccount, removeAccount, saveAccountCookies, setAccountDirect, setActiveAccount, TikTokAccountError, toBrowserCookies } from './tiktokAccounts';
@@ -424,6 +424,7 @@ export function sessionStatus(): SessionStatus {
   const browser = sup.executable ? path.basename(sup.executable) : undefined;
   if (!sup.ok) return { supported: false, state: 'unsupported', error: sup.reason, message: 'Sign-in needs the Node server on a machine with Chrome, Edge or Chromium.' };
   const base: SessionStatus = { supported: true, state: s.state, username: s.username, nickname: s.nickname, avatar: s.avatar, error: s.error, browser, account: activeAccountId(), accounts: accountRecords().length };
+  if (checkOpen()) base.checkFailed = true;
   if (s.state === 'none') {
     base.message = !profileExists()
       ? 'Not signed in.'
@@ -431,7 +432,9 @@ export function sessionStatus(): SessionStatus {
         ? probeTries
           ? 'A saved browser profile exists, but TikTok did not answer the last check; it is checked again shortly ("Check again").'
           : 'A saved browser profile exists; checking it on first use.'
-        : 'A saved browser profile exists, but it holds no valid TikTok session.';
+        : probeGaveUpAt
+          ? 'A saved browser profile exists, but TikTok did not answer the checks; the server tries again in a few minutes ("Check again" does it now).'
+          : 'A saved browser profile exists, but it holds no valid TikTok session.';
   }
   if (s.state === 'login_pending') {
     base.loginMode = s.loginMode;
@@ -489,6 +492,16 @@ let probeTries = 0;
 let probeRetryAt = 0;
 const PROBE_MAX_TRIES = 6;
 const PROBE_RETRY_MS = 30_000;
+/**
+ * When a round of PROBE_MAX_TRIES checks ended without an answer (0 = no such round). That is not a
+ * sign-out: the saved profile is checked again PROBE_ROUND_MS later, on the next request, or at once
+ * on "Check again" - until 2026-12-17 the server reported "not signed in" from then until a restart,
+ * and the viewer's own feed was replaced by the guest one.
+ */
+let probeGaveUpAt = 0;
+const PROBE_ROUND_MS = 5 * 60_000;
+/** The saved sign-in could not be checked so far (TikTok or the browser gave no answer): unknown, not signed out. */
+const checkOpen = (): boolean => s.state === 'none' && profileExists() && ((!probed && probeTries > 0) || probeGaveUpAt > 0);
 
 /**
  * Verifies a saved profile (headless) so the status is right after a restart. The check launches a
@@ -502,7 +515,15 @@ const PROBE_RETRY_MS = 30_000;
  * is not reported as "not signed in" - that would send the user back to the QR code and the e-mail
  * verification for nothing.
  */
-export async function sessionProbe(wait = false): Promise<SessionStatus> {
+export async function sessionProbe(wait = false, recheck = false): Promise<SessionStatus> {
+  // A round of checks that got no answer is not the last word: the next round starts after a pause, or now when asked.
+  if (probeGaveUpAt && probed && !probe && s.state === 'none' && (recheck || Date.now() - probeGaveUpAt > PROBE_ROUND_MS)) {
+    probed = false;
+    probeTries = 0;
+    probeRetryAt = 0;
+    probeGaveUpAt = 0;
+    s.error = undefined;
+  }
   // An account in the test "For You without the browser": TikTok is asked who it is the same way,
   // so that opening its feed does not start the browser just for the check. A failure here leaves
   // the checking to the browser (below) for ten minutes.
@@ -553,6 +574,7 @@ export async function sessionProbe(wait = false): Promise<SessionStatus> {
           if (conclusive) {
             probed = true;
             probeTries = 0;
+            probeGaveUpAt = 0;
             s.error = undefined;
           } else {
             probeTries++;
@@ -560,7 +582,8 @@ export async function sessionProbe(wait = false): Promise<SessionStatus> {
             feedLog?.(`saved profile check inconclusive (${problem}); try ${probeTries}/${PROBE_MAX_TRIES}`);
             if (probeTries >= PROBE_MAX_TRIES) {
               probed = true;
-              s.error = `The saved sign-in could not be checked (${problem}). Sign in again, or restart the server to retry.`;
+              probeGaveUpAt = Date.now();
+              s.error = `The saved sign-in could not be checked (${problem}). The server tries again in a few minutes; "Check again" does it now. The sign-in itself is kept.`;
             } else s.error = `The saved sign-in could not be checked yet (${problem}); retrying shortly.`;
           }
           probe = undefined;
@@ -572,6 +595,11 @@ export async function sessionProbe(wait = false): Promise<SessionStatus> {
   if (probe) {
     st.probing = true;
     st.message = 'Checking the saved browser profile…';
+  } else if (!probed && probeTries > 0 && s.state === 'none' && profileExists()) {
+    // Between two tries the check is still running as far as the viewer is concerned: the page keeps
+    // asking (which starts the next try), instead of taking the pause for "not signed in".
+    st.probing = true;
+    st.message = `TikTok did not answer the sign-in check; trying again shortly (try ${probeTries + 1} of ${PROBE_MAX_TRIES})…`;
   }
   return st;
 }
@@ -579,6 +607,7 @@ export async function sessionProbe(wait = false): Promise<SessionStatus> {
 function markLoggedIn(acc: { username?: string; nickname?: string; avatar?: string }): void {
   probed = true;
   probeTries = 0;
+  probeGaveUpAt = 0;
   try {
     rememberAccount(activeAccountId(), { username: acc.username, nickname: acc.nickname, avatar: acc.avatar, via: pendingVia ?? (s.loginMode === 'qr' || s.loginMode === 'window' ? 'browser' : undefined) });
   } catch {
@@ -698,6 +727,7 @@ export async function switchTikTokAccount(id: string, log: (m: string) => void):
     probed = false;
     probeTries = 0;
     probeRetryAt = 0;
+    probeGaveUpAt = 0;
     remember(`switched TikTok account: ${from} -> ${id}`);
     log(`TikTok account switched from "${from}" to "${id}" (the browser was closed; nothing was deleted)`);
     for (const fn of accountListeners) {
@@ -761,6 +791,7 @@ async function startCookieLogin(text: string | undefined, log: (m: string) => vo
     probed = false;
     probeTries = 0;
     probeRetryAt = 0;
+    probeGaveUpAt = 0;
     pendingVia = 'cookies';
     await sessionProbe(true);
     if (activeAccountId() !== account) throw new Error('the active account changed during the sign-in');
@@ -1894,6 +1925,7 @@ async function qrLoop(page: Page, browser: Browser, log: (m: string) => void, at
         probed = false;
         probeTries = 0;
         probeRetryAt = 0;
+        probeGaveUpAt = 0;
         failQrAttempt('TikTok confirmed the scan but did not answer the account check in time. The saved profile is checked again; press "Check again" in a moment.');
       } else if (exit === 'timeout') failQrAttempt(wasVerifying ? 'The verification was not completed within 48 hours; sign in again.' : 'QR sign-in timed out after 10 minutes.');
       else failQrAttempt('The browser on the server stopped during the sign-in (it may have run out of memory). Press "Sign in with QR code" to start again.');
@@ -2319,6 +2351,7 @@ export async function logout(): Promise<SessionStatus> {
   s.pending = [];
   s.seenIds = new Set();
   probed = true;
+  probeGaveUpAt = 0;
   s.feedCookieHeader = undefined;
   const account = activeAccountId();
   if (account === MAIN_ACCOUNT) {
@@ -2341,6 +2374,7 @@ export async function logout(): Promise<SessionStatus> {
   probed = false;
   probeTries = 0;
   probeRetryAt = 0;
+  probeGaveUpAt = 0;
   for (const fn of accountListeners) {
     try {
       fn(MAIN_ACCOUNT);
@@ -2362,6 +2396,30 @@ export interface ForYouResult {
 
 /** How many captured For You items the pump keeps ready while someone is watching */
 const FORYOU_TARGET = 20;
+/** Earlier For You videos whose play addresses have run out, handed to a viewer with an empty screen all the same (looked up one by one on the viewer's page) */
+const FORYOU_BARE = 8;
+
+/**
+ * The next captured For You videos, as they can go out now: one captured hours ago (the browser was
+ * closed meanwhile, the list stayed) goes without the play addresses that have run out, and the
+ * viewer's page looks it up when it comes up.
+ */
+function takePending(count: number): FeedItem[] {
+  const items = reviveItems(s.pending.splice(0, count), Date.now());
+  if (items.length) rememberBatch(forYouBatchKey(), items);
+  return items;
+}
+
+/** The For You page (and its pump) started in the background, for an answer that does not wait for it. */
+function openForYouBehind(log: (m: string) => void): void {
+  void (async () => {
+    if (s.state !== 'logged_in' && !guestAllowed()) await sessionProbe(true);
+    if ((s.state as SessionStatus['state']) === 'logged_in' || guestAllowed()) {
+      await feedPage();
+      startForYouPump();
+    }
+  })().catch((e) => log(`For You: page not ready yet (${(e as Error).message.split(/\r?\n/)[0]})`));
+}
 /** The pump stops this long after the last feed request */
 const FORYOU_IDLE_MS = 3 * 60 * 1000;
 let forYouAskedAt = 0;
@@ -2579,11 +2637,7 @@ export function forYouWantsWarm(): boolean {
 
 /** The home screen filling a device's saved feed: what is ready (pending items, else earlier videos), starting nothing. */
 export function forYouCheap(count: number): ForYouResult | undefined {
-  if (s.pending.length) {
-    const items = s.pending.splice(0, count);
-    rememberBatch(forYouBatchKey(), items);
-    return { items, warnings: [] };
-  }
+  if (s.pending.length) return { items: takePending(count), warnings: [] };
   const stale = staleBatch(forYouBatchKey());
   return stale?.length ? { items: stale, warnings: [], stale: true } : undefined;
 }
@@ -2598,13 +2652,17 @@ export function forYouPutBack(items: FeedItem[]): void {
  * A viewer with nothing on screen and nothing captured here (a cold page, a restart, the sign-in
  * not checked yet): the videos of the last visit, at once (`stale`, maybe none left), while the
  * sign-in check, the page and the pump start in the background – a browser start on the small VM
- * takes a minute, which the viewer should not wait out on an empty screen. Undefined when items
- * are captured already (the normal path hands them out at once) or the saved sign-in is known to
- * be gone (the normal path reports that, so the viewer is sent to sign in).
+ * takes a minute, which the viewer should not wait out on an empty screen. They are this account's
+ * own For You videos and nothing else: when their play addresses have run out (about an hour), a
+ * few go out without them and the viewer's page looks each one up (FORYOU_BARE). The guest feed is
+ * never mixed in (until 2026-12-17 Explore videos filled the batch, and a signed-in viewer opened
+ * the app on the anonymous feed). Undefined when items are captured already (the normal path hands
+ * them out at once) or the saved sign-in is known to be gone (the normal path reports that, so the
+ * viewer is sent to sign in).
  */
 export function forYouQuick(count: number, log: (m: string) => void): ForYouResult | undefined {
   if (!sessionSupported().ok || s.pending.length) return undefined;
-  const maySignIn = s.state === 'logged_in' || (s.state === 'none' && !probed && profileExists()) || guestAllowed();
+  const maySignIn = s.state === 'logged_in' || (s.state === 'none' && (!probed || probeGaveUpAt > 0) && profileExists()) || guestAllowed();
   if (!maySignIn) return undefined;
   feedLog = wrapLog(log);
   forYouAskedAt = Date.now();
@@ -2613,15 +2671,10 @@ export function forYouQuick(count: number, log: (m: string) => void): ForYouResu
     const earlier = staleBatch(forYouBatchKey(), count) || [];
     return { items: earlier, warnings: [], stale: true };
   }
-  void (async () => {
-    if (s.state !== 'logged_in' && !guestAllowed()) await sessionProbe(true);
-    if ((s.state as SessionStatus['state']) === 'logged_in' || guestAllowed()) {
-      await feedPage();
-      startForYouPump();
-    }
-  })().catch((e) => log(`For You: page not ready yet (${(e as Error).message})`));
-  const stale = staleBatch(forYouBatchKey(), count) || [];
-  log(`For You: nothing ready, ${stale.length} earlier videos served while the page loads`);
+  openForYouBehind(log);
+  const stale = staleBatch(forYouBatchKey(), count, { resolvable: FORYOU_BARE }) || [];
+  const bare = stale.filter((it) => !it.formats.length).length;
+  log(`For You: nothing ready, ${stale.length} earlier videos of this account served while the page loads${bare ? ` (${bare} to be looked up again: their addresses ran out)` : ''}`);
   return { items: stale, warnings: [], stale: true };
 }
 
@@ -2661,11 +2714,7 @@ async function fetchForYouNow(count: number, log: (m: string) => void, quick = f
         while (s.pending.length < enough && !done && Date.now() < until) await new Promise((r) => setTimeout(r, 120));
         if (!s.pending.length && failure) throw failure;
       }
-      if (s.pending.length) {
-        const items = s.pending.splice(0, count);
-        rememberBatch(forYouBatchKey(), items);
-        return { items, warnings, via: 'direct' };
-      }
+      if (s.pending.length) return { items: takePending(count), warnings, via: 'direct' };
       log('For You without the browser brought nothing new; asking through the browser');
     } catch (e) {
       log(`For You without the browser failed (${(e as Error).message.split(/\r?\n/)[0]}); asking through the browser`);
@@ -2673,6 +2722,15 @@ async function fetchForYouNow(count: number, log: (m: string) => void, quick = f
   }
   // From here on the browser is wanted: the sign-in check below runs on it (see parkHeadlessBrowser).
   forYouAskedAt = Date.now();
+  // Videos captured on an earlier visit are still here while the browser is not (it is closed after
+  // ten idle minutes, the list stays): they go out now and the browser starts meanwhile. Until
+  // 2026-12-17 the viewer waited out the browser start (up to a minute on the small server) first.
+  if (s.pending.length && (s.state === 'logged_in' || guestAllowed()) && !(s.feedPage && !s.feedPage.isClosed() && s.headless?.isConnected())) {
+    openForYouBehind(log);
+    const items = takePending(count);
+    log(`For You: ${items.length} videos captured earlier served at once; the browser starts meanwhile`);
+    return { items, warnings, via: 'browser' };
+  }
   // A viewer with nothing on screen, nothing ready here (a cold page, a restart, the sign-in not
   // checked yet): videos from the last visit go out at once; the check, the page and the pump run
   // meanwhile, and the next request gets fresh ones. Only while the saved sign-in may still hold –
@@ -2690,7 +2748,8 @@ async function fetchForYouNow(count: number, log: (m: string) => void, quick = f
       // An inconclusive check (the browser still starting, an empty answer from TikTok) is not a
       // sign-out: the client keeps asking on this code instead of opening the sign-in panel
       // (2026-10-20: a viewer with a good saved sign-in was sent to the QR code for one).
-      if (!probed) throw new FeedError(`The saved sign-in is still being checked (${s.error || 'no answer from TikTok yet'})`, 'tiktok_session_pending', 503);
+      // (a round of checks that ended without an answer is the same case: the next round follows)
+      if (!probed || probeGaveUpAt) throw new FeedError(`The saved sign-in is still being checked (${s.error || 'no answer from TikTok yet'})`, 'tiktok_session_pending', 503);
       throw new FeedError(s.error ? `Not signed in (${s.error})` : 'Not signed in to TikTok. Use "Sign in" first.', 'tiktok_not_signed_in', 401);
     }
   }
@@ -2730,9 +2789,7 @@ async function fetchForYouNow(count: number, log: (m: string) => void, quick = f
     await new Promise((r) => setTimeout(r, 4000));
     if (!s.pending.length) warnings.push(s.lastFeedError || 'TikTok did not deliver feed items; try again in a moment.');
   }
-  const items = s.pending.splice(0, count);
-  if (items.length) rememberBatch(forYouBatchKey(), items);
-  return { items, warnings, via: 'browser' };
+  return { items: takePending(count), warnings, via: 'browser' };
 }
 
 export function profileDir(): string {

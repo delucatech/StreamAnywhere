@@ -817,6 +817,9 @@ export interface SessionStatus {
   message?: string;
   /** true while the server is still checking a saved browser profile (poll again in a moment) */
   probing?: boolean;
+  /** TikTok: the saved sign-in could not be checked (no answer from TikTok or the browser). Unknown, NOT signed out:
+   *  the server checks again by itself, and the device keeps what it knew about the account. */
+  checkFailed?: boolean;
   /** While login_pending: which flow is running */
   loginMode?: LoginMode;
   /** While a code sign-in (YouTube) is pending: the code to approve, where (https://www.google.com/device;

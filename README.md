@@ -100,7 +100,7 @@ through the server's `/api/media/:id` (`server/src/proxy.ts`).
 
 | App | The list of videos | The playable file | To the viewer |
 |---|---|---|---|
-| **TikTok** | **Explore**: TikTok's unsigned `api/explore/item_list` over a Chrome-like connection (`tlsBridge.ts`); when that fails, the same request over plain HTTPS, then from inside the server's headless browser, which then stays preferred for 15 min. **For You**: a signed-in headless Chrome on `tiktok.com/foryou`; the server reads the `api/recommend/item_list` answers that page receives and keeps 20 videos ready while someone watches (an account other than the main one can be switched to asking TikTok directly instead, without the browser: a test, see "For You, search and follow without the browser"). **Profiles, comments, replies**: no browser - requests as a signed-out visitor, carrying the signature TikTok's page script would add (`tiktokSign.ts`) over the Chrome-like connection (`tiktokGuest.ts`); the headless browser when TikTok does not answer those. **Search**: the headless browser; for an account in that test, asked directly with the account's cookies (a guest gets no search answer). **Follow**: the headless browser presses the button; for an account in that test, TikTok's own follow request, signed. **Messages**: the headless browser | Each variant's cookie-free `/aweme/v1/play` address (direct) and its cookie-bound `playAddr` (relay only). Items come with their formats; a pasted link or a search result without them goes through `POST /api/resolve` (TikTok's `item/detail` call as a guest first, the video's page behind it) | Direct, relay as fallback |
+| **TikTok** | **Explore**: TikTok's unsigned `api/explore/item_list` over a Chrome-like connection (`tlsBridge.ts`); when that fails, the same request over plain HTTPS, then from inside the server's headless browser, which then stays preferred for 15 min. **For You**: a signed-in headless Chrome on `tiktok.com/foryou`; the server reads the `api/recommend/item_list` answers that page receives and keeps 20 videos ready while someone watches; while that browser starts, a viewer gets the account's own earlier videos, never Explore (an account other than the main one can be switched to asking TikTok directly instead, without the browser: a test, see "For You, search and follow without the browser"). **Profiles, comments, replies**: no browser - requests as a signed-out visitor, carrying the signature TikTok's page script would add (`tiktokSign.ts`) over the Chrome-like connection (`tiktokGuest.ts`); the headless browser when TikTok does not answer those. **Search**: the headless browser; for an account in that test, asked directly with the account's cookies (a guest gets no search answer). **Follow**: the headless browser presses the button; for an account in that test, TikTok's own follow request, signed. **Messages**: the headless browser | Each variant's cookie-free `/aweme/v1/play` address (direct) and its cookie-bound `playAddr` (relay only). Items come with their formats; a pasted link or a search result without them goes through `POST /api/resolve` (TikTok's `item/detail` call as a guest first, the video's page behind it) | Direct, relay as fallback |
 | **YouTube** | **Shorts**: a hashtag's Shorts tab, listed by yt-dlp. **Search**: `youtubei/v1/search` (yt-dlp as fallback). **For You**: the TV API's home feed after the code sign-in; with cookies only, yt-dlp's `feed/recommended`. Channels: yt-dlp | `youtubei/v1/player` asked by the server (about 0.2 s); yt-dlp when that fails, with Deno for "made for kids" videos (one at a time, the video in view first). The answer is an H.264 picture-only file (up to 720p) and an AAC sound file, kept 1 h | Always the relay (the addresses are bound to the server's IP), in 4 MB pieces; two demuxers in step |
 | **Instagram** | Sign-in required. **Reels**: a rotation of public accounts whose profile pages are listed into a catalog. **For You**: the post codes of the account's `/reels/` page. All in one headless Chrome page | The post's embed page, fetched from inside that page: one MP4 with picture and sound | Direct, relay as fallback |
 | **Facebook** | **Reels**: public Pages' `/reels/` tabs over plain HTTPS, kept in a catalog. **For You**: the `FBUnifiedVideoContainerQuery` GraphQL query with the saved cookies. No browser | Progressive MP4s named in the same data: HD (720p) and SD (360p) | Direct, relay as fallback |
@@ -493,8 +493,27 @@ checks the account and reloads the page once. The browser is not kept for good: 
 10 minutes without a TikTok request (`TIKTOK_BROWSER_IDLE_MIN`; the 1 GB VM needs the memory), and
 sooner, when nothing is using it, to make room for Instagram's browser or a slow YouTube lookup;
 the next request starts it
-again with the profile and the videos already captured; a viewer with an empty screen gets the
-last batch meanwhile. `Sign out` closes the browsers and deletes the profile directory.
+again with the profile and the videos already captured. That start takes up to a minute on the VM,
+and nobody waits for it with videos at hand: the ones captured on the last visit and not yet shown
+go out at once (the browser starts behind that answer), and a viewer with an empty screen gets the
+account's last batch meanwhile. TikTok's play addresses last about an hour, so after a longer pause
+a few of those go out without them and the page looks each one up as it comes up (`item/detail`
+as a guest, no browser).
+
+**A signed-in account is never shown the guest feed.** (Until 2026-12-17 it was, in three ways: the
+server topped a For You answer up with Explore videos while the browser started; the home screen,
+finding nothing ready for For You, saved Explore videos as the app's feed; and the app began with
+Explore whenever its sign-in check was slow, failed or unanswered, sometimes for the whole visit.)
+Now a For You answer holds this account's videos only. The app asks for For You straight away on a
+device that has seen the account signed in (the home screen's sign-in badge counts), whatever tab an
+earlier visit left behind, and does not bring back a saved Explore feed there; a device that knows of
+no account asks the server first and waits up to 2.5 s for that answer before its first batch. A
+sign-in check that got no answer is not a sign-out: the server says "still checking"
+(`checkFailed`, feed code `tiktok_session_pending`), tries again by itself (six tries 30 s apart, the
+next round 5 minutes later, "Check again" at once), and the app keeps asking for the account's feed;
+when the server does not answer at all, the app asks again until it does and then switches a guest
+feed over. Explore shows only for a guest, when the viewer picked it, or after TikTok itself said the
+session has ended. `Sign out` closes the browsers and deletes the profile directory.
 
 ### Several TikTok accounts, and signing in with a browser's cookies
 

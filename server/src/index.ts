@@ -26,7 +26,7 @@ import { logStream, recentLog } from './logbuf';
 import { defaultExpiry, mediaCount, registerMedia } from './mediaStore';
 import { hostAllowed } from './ssrf';
 import { EXPLORE_DEFAULT_CATEGORY, FeedError, fetchExploreFeed, normalizeExploreOptions, type ExploreResult } from './feed';
-import { addTikTokAccount, onTikTokAccountChange, removeTikTokAccount, setTikTokDirect, switchTikTokAccount, tiktokAccountList, tiktokDirectOn, wireReport, cancelLogin, fetchExploreViaBrowser, fetchForYou, forYouCheap, forYouPutBack, forYouQuick, forYouStock, forYouWantsWarm, forYouWarm, headlessRunning, logout, parkHeadlessBrowser, rememberLog, workState, sessionInput, sessionLog, sessionProbe, sessionStatus, sessionSupported, shutdownBrowsers, startLogin } from './session';
+import { addTikTokAccount, onTikTokAccountChange, removeTikTokAccount, setTikTokDirect, switchTikTokAccount, tiktokAccountList, wireReport, cancelLogin, fetchExploreViaBrowser, fetchForYou, forYouCheap, forYouPutBack, forYouStock, forYouWantsWarm, forYouWarm, headlessRunning, logout, parkHeadlessBrowser, rememberLog, workState, sessionInput, sessionLog, sessionProbe, sessionStatus, sessionSupported, shutdownBrowsers, startLogin } from './session';
 import { Reservoir, type ReservoirStats } from './reservoir';
 import { hasBatch, reviveItems, slimItems } from './lastBatch';
 import { invalidateJobs, jobStats, sharedJob } from './jobs';
@@ -683,38 +683,17 @@ export async function buildServer() {
         }
         return served(r, 'foryou');
       }
-      // (an account that asks TikTok without the browser has its own videos in a few seconds: it waits for those)
-      if (quick && !tiktokDirectOn()) {
-        // Nothing on screen and nothing captured yet: the last visit's For You videos go out at once,
-        // topped up with Explore videos from the stock (kept fresh) when few of them are left, so the
-        // viewer has a batch to watch while the browser starts and the page loads (about a minute on
-        // the small VM). The next request waits for the real For You items, which the player puts
-        // right after the video in view.
-        const q = forYouQuick(count, log);
-        if (q) {
-          const want = count - q.items.length;
-          const explore = exploreReservoir(EXPLORE_DEFAULT_CATEGORY, log, warn);
-          const filler = want > 0 ? explore.takeCheap(want) : undefined;
-          if (filler?.items.length) {
-            const ids = new Set(q.items.map((it) => it.id));
-            const extra = filler.items.filter((it) => !ids.has(it.id));
-            q.items.push(...extra);
-            log(`foryou: ${extra.length} Explore videos added while the page loads (${filler.stale ? 'earlier ones' : 'from stock'})`);
-            if (!explore.warmIfKnown()) explore.warm();
-          } else if (want > 0) explore.warm();
-          if (q.items.length) {
-            const resp: FeedResponse = { source, items: slimItems(pictured(platform, q.items)), hasMore: true, warnings: q.warnings, elapsedMs: Date.now() - t0, stale: true, account: activeAccountId() };
-            if (filler?.items.length) resp.note = q.items.length === filler.items.length ? `Explore videos first – your For You feed is loading` : `Recent videos and Explore first – your For You feed is loading`;
-            log(`foryou: ${q.items.length} served from the last good batch, ${resp.elapsedMs} ms`);
-            return resp;
-          }
-        }
-      }
+      // Nothing on screen and nothing captured yet (`quick`): fetchForYou answers at once with this
+      // account's own earlier For You videos while the browser starts and the page loads (about a
+      // minute on the small VM); the next request waits for the fresh ones, which the player puts
+      // right after the video in view. Explore is never mixed in: a signed-in viewer does not get
+      // the guest feed (2026-12-17; it used to fill the batch here).
       const account = activeAccountId();
       const r = await fetchForYou(count, log, quick);
       const resp: FeedResponse = { source, items: slimItems(pictured(platform, r.items)), hasMore: true, warnings: r.warnings, elapsedMs: Date.now() - t0, stale: r.stale, via: r.stale ? undefined : r.via, account: activeAccountId() };
       // (videos that never reached the viewer go back to the stock - unless another account is the active one by then)
       if (r.items.length && !r.stale) undelivered(r.items, 'foryou', (items) => void (activeAccountId() === account && forYouPutBack(items)));
+      log(`foryou: ${r.items.length} served ${r.stale ? "from this account's earlier videos" : r.via === 'direct' ? 'without the browser' : 'from the For You page'}, ${forYouStock().pending} ready, ${resp.elapsedMs} ms`);
       return resp;
     } catch (e) {
       const err = e as Error;
@@ -973,7 +952,7 @@ export async function buildServer() {
     // The check runs when Instagram is opened: its feed and its Profile panel ask without `badge`.
     if (platform === 'instagram' && req.query.badge === '1') return instagramSessionStatus(false, true);
     // recheck=1 is the panel's "Check again": a deliberate check of saved Instagram cookies goes past the probe pacing.
-    return platform === 'youtube' ? youtubeSessionStatus() : platform === 'instagram' ? instagramSessionStatus(req.query.recheck === '1') : platform === 'facebook' ? facebookSessionStatus(req.query.recheck === '1') : sessionProbe();
+    return platform === 'youtube' ? youtubeSessionStatus() : platform === 'instagram' ? instagramSessionStatus(req.query.recheck === '1') : platform === 'facebook' ? facebookSessionStatus(req.query.recheck === '1') : sessionProbe(false, req.query.recheck === '1');
   });
   // TikTok keeps several sign-ins (tiktokAccounts.ts): the list, and add / switch / remove. One is active at a time;
   // the main account's saved sign-in is never touched by any of these.

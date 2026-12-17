@@ -278,6 +278,15 @@ async function refreshBadges(): Promise<void> {
       // The server's account for this app is another one than the videos kept here were loaded as
       // (switched on another device, or in the app before it was left): they are not shown again.
       if (accountIs(p.id, s?.account)) void dropStoredVideos(p.id);
+      // The app page asks for the account's own feed straight away on a device that knows the account
+      // is signed in (feed.ts lastSignedIn): this screen knows it too, before the app was ever opened here.
+      if (s?.state === 'logged_in') {
+        try {
+          localStorage.setItem(`streamanywhere.signedin.${p.id}`, s.username || '1');
+        } catch {
+          /* storage unavailable */
+        }
+      }
       for (const b of badges.get(p.id) || []) {
         b.textContent = s?.state === 'logged_in' ? '✓' : s?.state === 'login_pending' ? '…' : '';
         b.classList.toggle('pending', s?.state === 'login_pending');
@@ -341,6 +350,14 @@ function hasSavedFeed(id: string): boolean {
     return false;
   }
 }
+/** The server reported this app's account signed in the last time it was asked from this device (feed.ts rememberSignedIn, the badges here). */
+function knownSignedIn(id: string): boolean {
+  try {
+    return !!localStorage.getItem(`streamanywhere.signedin.${id}`);
+  } catch {
+    return false;
+  }
+}
 /** The feed the app shows first (feed.ts: For You unless the viewer picked Explore), and its Explore category. */
 function wantedFeed(p: PlatformDef): { source: 'foryou' | 'explore'; category: number } {
   try {
@@ -376,10 +393,14 @@ async function prefetchFeeds(tries = 0): Promise<void> {
         await api.feed({ platform: p.id, source: want.source, category: want.category, count: 1, warm: true });
         continue;
       }
-      // the app's own feed first; a For You feed with nothing ready (no account there) falls back to Explore
+      // the app's own feed first; a For You feed with nothing ready falls back to Explore - but only on a
+      // device that has not seen the account signed in. "Nothing ready" is the normal state of a
+      // signed-in For You feed after an idle hour, and the Explore videos saved here then were what the
+      // app opened with: the guest feed for a signed-in viewer (2026-12-17). Such a device saves
+      // nothing now, and the app asks for the account's feed when it is opened.
       let source = want.source;
       let r = await api.feed({ platform: p.id, source, category: want.category, count: 8, quick: true, prefetch: true });
-      if (!r.items.length && source === 'foryou' && !p.loginRequired) {
+      if (!r.items.length && source === 'foryou' && !p.loginRequired && !knownSignedIn(p.id)) {
         source = 'explore';
         r = await api.feed({ platform: p.id, source, category: want.category, count: 8, quick: true, prefetch: true });
       }
