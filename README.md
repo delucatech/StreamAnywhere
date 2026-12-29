@@ -196,6 +196,9 @@ shared/types.ts                   API types shared by both sides (FeedItem, Medi
 shared/kids.ts                    kids mode: the rules, verdicts and the kids / parent API
 shared/livetvHealth.ts            a Live TV stream's last tries and its good / weak / bad rating
 shared/mirror.ts                  the Mirror wire protocol (mirror/1), shared with the viewer, the sender page and (as Swift) the iPhone app
+deploy/gcp/                       the Google Cloud VM: setup-vm.sh (everything, on every boot) and its two updaters
+deploy/windows/install.ps1        a Windows computer at home: one file that installs, updates, manages and removes the server
+deploy/iis/                       the IIS copy of the app (built client + api.ashx)
 research/                         the Python probes used to measure TikTok CDN behaviour (+ redacted results)
 docs/RESEARCH.md                  detailed findings: cookies, CORS, Referer, expiry, signatures, Range
 ```
@@ -365,6 +368,96 @@ GitHub Pages copies of the client cannot use this server: it requires the site p
 which only its own origin receives (see *Site password*). Untested from
 my side: whether TikTok treats Google's IP range like a datacenter (captcha at sign-in or an
 empty For You feed); the Explore feed and the resolver are unaffected by that.
+
+### Deploy to a Windows computer at home (one command)
+
+The same server as the VM, on a computer in the house: a home internet address instead of a
+datacenter's (Instagram and YouTube treat the two differently), and far more memory than the
+e2-micro's 1 GB. It needs Windows 10 or 11 (64-bit), about 3 GB of disk, a computer that stays on,
+and a router you can reach. On that computer, open PowerShell and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/delucatech/StreamAnywhere/main/deploy/windows/install.ps1 | iex
+```
+
+[`deploy/windows/install.ps1`](deploy/windows/install.ps1) asks for administrator rights (the
+Windows "Yes / No" question), then asks three things, each with a default: the address (a free
+[DuckDNS](https://www.duckdns.org) name and its token; it opens that page, and Enter alone skips
+it for a server that only this computer can open), the site password (Enter keeps the one the
+site already uses, see *Site password*), and whether new versions install themselves. About ten
+minutes later it prints a checklist and the address. Running it again is safe: it keeps the
+answers, the sign-ins and the library.
+
+What it sets up, all inside one folder (`C:\StreamAnywhere`; `-InstallDir` names another):
+
+| Folder / file | What |
+|---|---|
+| `tools\` | Private copies of Node.js 22, Python 3.13 (with yt-dlp and curl_cffi, each in its own environment), Deno, Caddy and the WinSW service wrapper. Nothing is installed system-wide, and a Node or Python already on the computer is neither used nor changed. ffmpeg is the build the server's own packages bring (`ffmpeg-static`), the one the development PC runs. The browser is the Edge (or Chrome) that Windows already has. |
+| `app\` | The app, downloaded from GitHub as a zip (no git needed) and built there. `app\.version` holds its commit. |
+| `.env` | The server's settings. The installer owns the lines it writes; a line added by hand (for example `GEMINI_API_KEY=`) is kept. |
+| `data\` | The sign-ins, the library, Live TV's lists and Caddy's certificates: the only part worth backing up. The service runs with `USERPROFILE` set to this folder, so everything the server keeps under `~/.streamanywhere` lands in `data\.streamanywhere` rather than in the system account's profile inside `C:\Windows`. |
+| `service\`, `logs\` | The two Windows services' definitions; their output (`StreamAnywhere.out.log`, `.err.log`, rolled at 10 MB) and the installer's own records (`setup-*.log`, `update.log`, `ytdlp-update.log`, `address.log`). |
+| `scripts\streamanywhere.ps1` | A copy of the installer: the scheduled tasks and the desktop icon run this one, because `app\` is replaced on every update. |
+
+- **Two services**, both starting with the computer and restarting when they stop:
+  `StreamAnywhere` (Node, on `127.0.0.1:8787`) and, when an address was given,
+  `StreamAnywhereCaddy` (HTTPS on 443 for the name, certificate from Let's Encrypt by itself).
+- **The network.** The Windows firewall is opened for ports 80 and 443 (for Caddy only), the
+  DuckDNS name is pointed at the home (and again every 5 minutes, since a home's address
+  changes), and the router is asked through UPnP to send ports 80 and 443 to this computer
+  (again once an hour: routers forget, and the computer's address in the home can change). A port
+  the router already sends to another device is left alone. When the router has no UPnP, the
+  checklist says so and gives the four steps of a manual port forward with this computer's
+  address in them; the certificate then arrives by itself. `-NoUpnp` leaves the router untouched.
+  A provider that shares one public address between homes (CGNAT) cannot be port-forwarded: the
+  checklist says so when the router's own address is a private one.
+- **Upkeep** (scheduled tasks under `\StreamAnywhere\`, running as SYSTEM): yt-dlp every night at
+  03:30, and, if chosen, a check for a new version of the app every 30 minutes. Both wait until
+  `/api/health` reports no `server.pressure` and an empty `server.busy`, the same test the VM's
+  timers use, and share one lock with the installer. The computer is told not to sleep while
+  plugged in.
+- **Permissions.** Only administrators and SYSTEM can change the folder (the services run as
+  SYSTEM out of it, and a folder made under `C:\` is otherwise writable by every user of the
+  computer); `data\`, `logs\`, `.env` and `install.json` (the DuckDNS token) cannot be read by
+  the computer's other users either.
+- **"StreamAnywhere Manager"** on the desktop: status (the same checklist), open the site, update
+  now, restart, change the answers, edit `.env`, the end of the server's log, uninstall.
+  Uninstall asks whether to keep `data\` and `.env` for a later install.
+
+How an update differs from the VM's: the new version is downloaded and built in `app.new\` while
+the running server carries on; the switch is two folder renames with the service stopped for a
+few seconds; and when the new version does not answer `/api/health` within 150 s the previous
+folder is put back and started (the failed one stays in `app.bad\`). The last two weeks of built
+scripts and styles are copied along, for pages cached on a device. The yt-dlp upgrade stops the
+server for its half minute, because Windows does not replace files that the server's yt-dlp
+processes hold open.
+
+Other modes of the same file (`-Mode`): `update`, `ytdlp`, `ddns`, `status`, `menu`, `uninstall`,
+and `run` (the server in a window, with the service's settings). `-NoSystem` installs the files
+only, without administrator rights, services or network changes. Answers can be given up front:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/delucatech/StreamAnywhere/main/deploy/windows/install.ps1))) -DuckDnsDomain yourname -DuckDnsToken <token> -Unattended
+```
+
+Sign-ins do not move between servers: sign in to TikTok, YouTube and Instagram again on the new
+one. The library's saved links are `library\library.json` under the data folder on either server.
+
+**What was run, and what was not (2026-12-29).** On the development PC (Windows 10, Windows
+PowerShell 5.1, not elevated) a `-NoSystem` install into an empty folder took 4.5 minutes: the
+tools in 2, `npm ci` in 84 s, the build in 37 s. The server it built (Node 22.24, started with
+`-Mode run`) answered `/api/health` with the private yt-dlp, its warm Python helper, Deno and the
+bundled ffmpeg, kept its files under `data\.streamanywhere`, and served real guest requests:
+TikTok Explore through the curl_cffi helper (5.7 s), a YouTube search (0.8 s), a video through the
+player API (0.2 s) and a Shorts feed through yt-dlp (2.3 s). A forced update rebuilt in `app.new\`
+and switched folders in 113 s with the previous build's scripts carried over. The generated
+service definitions were read by WinSW (`status`), the Caddyfile passed `caddy validate`, and the
+scheduled-task settings were registered once as a throwaway task. **Not run anywhere yet**,
+because they need administrator rights on the real computer: the two services, the server's
+browser (Edge) under the SYSTEM account, Caddy obtaining a certificate, the firewall rule, the
+UPnP request (the development PC's router has no UPnP), the tasks as SYSTEM, and the Manager's
+restart / uninstall. A first install that stops there writes what failed to
+`logs\setup-<date>.log`.
 
 ### Deploy to a free host (no PC required)
 
