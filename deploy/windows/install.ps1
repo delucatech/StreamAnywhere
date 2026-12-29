@@ -175,6 +175,14 @@ function Invoke-Quiet([scriptblock]$Block) {
   try { & $Block 2>&1 | Out-Null } catch { }
 }
 
+# Windows 11's Smart App Control: 0 = off, 1 = on, 2 = evaluating (it blocks nothing while it
+# evaluates). When it is on, Windows refuses programs it does not know, and several of the tools
+# here are unsigned open-source builds (Caddy, the service wrapper, ffmpeg, Python's add-ons).
+# The value does not exist on Windows 10.
+function Get-SmartAppControl {
+  try { return [int](Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name 'VerifiedAndReputablePolicyState' -ErrorAction Stop).VerifiedAndReputablePolicyState } catch { return 0 }
+}
+
 function Write-TextFile([string]$Path, [string[]]$Lines) {
   # UTF-8 without a byte-order mark: the server's .env reader and Caddy both read the first bytes as text.
   [IO.File]::WriteAllLines($Path, $Lines, $Utf8)
@@ -1154,6 +1162,11 @@ function Invoke-Install {
   Write-Host '  ---------------------------'
   Write-Host "  Installs the server into $Root and starts it. About 10 minutes, most of it waiting."
   Write-Host '  Nothing already on this computer is changed; running it again later is safe.'
+  if ((Get-SmartAppControl) -eq 1) {
+    Write-Host ''
+    Write-Host '  Note: Smart App Control is on on this computer. Windows may refuse to run some of the' -ForegroundColor Yellow
+    Write-Host '  tools this installs; if a step below says a tool "does not run", that is the reason.' -ForegroundColor Yellow
+  }
 
   New-Item -ItemType Directory -Force -Path $Root, $Tools, $Data, $Logs, $Scripts, $Downloads | Out-Null
   Protect-Root
@@ -1491,6 +1504,10 @@ try {
   $script:Failed = $true
   Write-Line ''
   Bad $_.Exception.Message
+  if ((Get-SmartAppControl) -eq 1) {
+    Write-Line '      Smart App Control is on on this computer and may be what stopped this: it blocks programs' 'Yellow'
+    Write-Line '      Windows does not know (Windows Security > App & browser control > Smart App Control).' 'Yellow'
+  }
   if ($script:LogFile) { Write-Line ("      The full record is in {0}" -f $script:LogFile) 'DarkGray' }
   Write-Line '      Nothing is left half-done: running the same command again continues from here.' 'DarkGray'
 }

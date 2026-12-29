@@ -440,6 +440,12 @@ only, without administrator rights, services or network changes. Answers can be 
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/delucatech/StreamAnywhere/main/deploy/windows/install.ps1))) -DuckDnsDomain yourname -DuckDnsToken <token> -Unattended
 ```
 
+**Windows 11's Smart App Control.** A fresh Windows 11 starts with it "evaluating", which blocks
+nothing. If Windows has switched it on, it refuses programs it does not know, and several of the
+tools are unsigned open-source builds (Caddy, the service wrapper, ffmpeg, Python's add-ons). The
+installer reads the setting and says so at the start and next to a failure. Not observed: no
+Windows 11 computer has run this yet.
+
 Sign-ins do not move between servers: sign in to TikTok, YouTube and Instagram again on the new
 one. The library's saved links are `library\library.json` under the data folder on either server.
 
