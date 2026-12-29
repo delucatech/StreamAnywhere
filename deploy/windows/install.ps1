@@ -22,13 +22,17 @@
        the Windows firewall for ports 80/443 and asks the router to forward them (UPnP)
     5. scheduled tasks: yt-dlp every night, the app whenever a new version is published (optional)
     6. a "StreamAnywhere Manager" icon on the desktop: status, update, restart, settings, uninstall
+    7. sends a report of the run (this computer, each step, the services, the network, the logs;
+       never passwords, tokens or sign-ins) to the report server and shows its code, so a failed
+       install can be looked at from anywhere. -NoReport switches it off; a copy stays in
+       <InstallDir>\logs\report-<time>.txt either way.
 
   Running it again is safe: it keeps the answers, the sign-ins and the library, and refreshes the rest.
   Everything lives in one folder (default C:\StreamAnywhere); <InstallDir>\data holds the sign-ins
   and the library, and is the only part worth backing up.
 
   The same file is every later operation too (the scheduled tasks and the Manager run the copy in
-  <InstallDir>\scripts): -Mode update | ytdlp | ddns | status | menu | run | uninstall.
+  <InstallDir>\scripts): -Mode update | ytdlp | ddns | status | report | menu | run | uninstall.
 
 .PARAMETER NoSystem
   Files only: no services, tasks, firewall, power or router changes, and no administrator rights.
@@ -39,7 +43,7 @@
   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/delucatech/StreamAnywhere/main/deploy/windows/install.ps1))) -DuckDnsDomain myplayer -DuckDnsToken 00000000-0000-0000-0000-000000000000 -Unattended
 #>
 param(
-  [ValidateSet('install', 'update', 'ytdlp', 'ddns', 'status', 'menu', 'run', 'uninstall')]
+  [ValidateSet('install', 'update', 'ytdlp', 'ddns', 'status', 'report', 'menu', 'run', 'uninstall')]
   [string]$Mode = 'install',
   [string]$InstallDir = '',
   [string]$Repo = '',
@@ -53,9 +57,12 @@ param(
   [string]$GeminiApiKey = '',
   [int]$Port = 0,
   [int]$NodeMajor = 22,
+  # Where the report of a run is sent (a StreamAnywhere site); 'off' = nowhere. Kept for later runs.
+  [string]$ReportTo = '',
   [switch]$Unattended,
   [switch]$NoSystem,
   [switch]$NoUpnp,
+  [switch]$NoReport,
   [switch]$Force,
   [switch]$Elevated
 )
@@ -70,6 +77,9 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 $DefaultRepo = 'delucatech/StreamAnywhere'
 $DefaultBranch = 'main'
 $DefaultPort = 8787
+# Where a run's report goes (server/src/setupReports.ts on the site that already exists): the
+# install of a computer nobody can reach from outside is then readable from anywhere.
+$DefaultReportTo = 'https://teslavplayer.duckdns.org'
 # The python.org build published on nuget.org: a plain folder with pip and venv, nothing registered
 # on the computer (the python.org installer would collide with a Python that is already installed).
 $PythonVersion = '3.13.12'
@@ -126,6 +136,9 @@ $script:LogFile = $null
 $script:Failed = $false
 $script:StepNo = 0
 $script:StepCount = 0
+# For the report: the step a run is on, and every warning and error it printed
+$script:CurrentStep = ''
+$script:Problems = New-Object System.Collections.ArrayList
 
 # ---------------------------------------------------------------------------------------------
 # Output: every line goes to the window and, once a log file is named, to that file
@@ -138,13 +151,14 @@ function Write-Line([string]$Text, [string]$Color) {
 }
 function Step([string]$Text) {
   $script:StepNo++
+  $script:CurrentStep = ("step {0} of {1}: {2}" -f $script:StepNo, $script:StepCount, $Text)
   Write-Line ''
   Write-Line ("[{0} of {1}] {2}" -f $script:StepNo, $script:StepCount, $Text) 'Cyan'
 }
 function Info([string]$Text) { Write-Line ("      " + $Text) }
 function Good([string]$Text) { Write-Line (" [OK] " + $Text) 'Green' }
-function Warn([string]$Text) { Write-Line (" [!!] " + $Text) 'Yellow' }
-function Bad([string]$Text) { Write-Line (" [XX] " + $Text) 'Red' }
+function Warn([string]$Text) { [void]$script:Problems.Add($Text); Write-Line (" [!!] " + $Text) 'Yellow' }
+function Bad([string]$Text) { [void]$script:Problems.Add($Text); Write-Line (" [XX] " + $Text) 'Red' }
 
 function Start-Log([string]$Name) {
   New-Item -ItemType Directory -Force -Path $Logs | Out-Null
@@ -318,7 +332,7 @@ function Set-Marker([string]$Name, [string]$Value) { Write-TextFile (Join-Path $
 # The answers (install.json) and the server's settings (.env)
 # ---------------------------------------------------------------------------------------------
 function Read-Conf {
-  $c = @{ repo = $DefaultRepo; branch = $DefaultBranch; port = $DefaultPort; duckDomain = ''; duckToken = ''; publicHost = ''; autoUpdate = $true; upnp = $true; system = $true }
+  $c = @{ repo = $DefaultRepo; branch = $DefaultBranch; port = $DefaultPort; duckDomain = ''; duckToken = ''; publicHost = ''; autoUpdate = $true; upnp = $true; system = $true; reportTo = $DefaultReportTo }
   if (Test-Path -LiteralPath $ConfFile) {
     try {
       $j = Get-Content -LiteralPath $ConfFile -Raw | ConvertFrom-Json
@@ -976,6 +990,8 @@ function Read-Answers($c) {
   if ($DuckDnsToken) { $c.duckToken = $DuckDnsToken.Trim() }
   if ($AutoUpdate -ne '') { $c.autoUpdate = ($AutoUpdate -match '^(1|true|yes|on)$') }
   if ($NoUpnp) { $c.upnp = $false }
+  if ($NoReport -or $ReportTo -match '^(off|none|no|0)$') { $c.reportTo = '' }
+  elseif ($ReportTo) { $c.reportTo = $ReportTo.Trim().TrimEnd('/') }
   $c.system = -not $NoSystem
   if (-not $script:Interactive) { return $answers }
 
@@ -1176,6 +1192,12 @@ function Invoke-Install {
   $answers = Read-Answers $c
   Save-Conf $c
   Start-Log ("setup-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  if ($c.reportTo) {
+    Write-Line ''
+    Write-Line ("  When this ends, well or badly, a report of it is sent to {0}:" -f $c.reportTo) 'DarkGray'
+    Write-Line '  this computer, the services, the network and the logs, so a problem can be looked at' 'DarkGray'
+    Write-Line '  from afar. Never passwords, tokens or sign-ins. (-NoReport switches it off.)' 'DarkGray'
+  }
   if (-not (Enter-Lock)) { throw 'Another StreamAnywhere install or update is running. Wait for it to finish.' }
   try {
     $hostName = Get-PublicHost $c
@@ -1274,6 +1296,12 @@ function Invoke-Install {
     if ($c.system) { Write-Line '  Later: the "StreamAnywhere Manager" icon on the desktop does everything else.' }
     Write-Line ("  A record of this setup: {0}" -f $script:LogFile) 'DarkGray'
     Write-Line '  ------------------------------------------------------------------'
+    $sha = [string](Get-LocalSha)
+    if ($sha.Length -gt 7) { $sha = $sha.Substring(0, 7) }
+    if (-not $c.system) { $summary = "installed, files only (version $sha)" }
+    elseif ($good) { $summary = "installed and running (version $sha)" }
+    else { $summary = "installed (version $sha), but the check found: " + (($script:Problems | Select-Object -Last 3) -join ' | ') }
+    Send-SetupReport ([bool]$good) $summary $null
   } finally { Exit-Lock }
 }
 
@@ -1297,7 +1325,7 @@ function Invoke-Update {
     $script:StepCount = 1
     Step 'Updating the app'
     $r = Update-App $c -Rebuild:$Force
-    if ($r -eq 'failed') { $script:Failed = $true }
+    if ($r -eq 'failed') { $script:Failed = $true; Send-SetupReport $false 'the update did not start; the version before it was put back' $null }
     elseif ($r -eq 'updated') { Good 'Updated.' }
     else { Good 'Nothing to update.' }
   } finally { Exit-Lock }
@@ -1328,6 +1356,7 @@ function Invoke-YtDlpUpdate {
     $r = Invoke-Logged $YtPython '-m pip install -q --disable-pip-version-check --no-warn-script-location -U "yt-dlp[default]"' $Tools 'upgrading yt-dlp'
     if ($r.code -ne 0) { Write-Line 'pip could not upgrade yt-dlp:'; foreach ($l in $r.tail) { Write-Line "  | $l" } }
     if ($running) { Start-Svc $SvcApp }
+    if ($r.code -ne 0) { Send-SetupReport $false "pip could not upgrade yt-dlp (exit code $($r.code))" $null }
     Write-Line ("yt-dlp: {0} -> {1}" -f $have, (Get-YtDlpVersion))
   } finally { Exit-Lock }
 }
@@ -1408,7 +1437,8 @@ function Invoke-Menu {
     Write-Host '   5  Change the answers (address, password, updates)'
     Write-Host '   6  Edit the settings file'
     Write-Host '   7  Show the end of the server''s log'
-    Write-Host '   8  Uninstall'
+    Write-Host '   8  Send a report (when something is wrong and someone is helping you)'
+    Write-Host '   9  Uninstall'
     Write-Host '   Q  Close'
     Write-Host ''
     $k = (Read-Host '  Choose').Trim().ToLower()
@@ -1437,14 +1467,400 @@ function Invoke-Menu {
             if (Test-Path -LiteralPath $p) { Write-Host "--- $p" -ForegroundColor DarkGray; Get-Content -LiteralPath $p -Tail 25 }
           }
         }
-        '8' { Invoke-Uninstall; if (-not (Test-Path -LiteralPath $ScriptCopy)) { return } }
+        '8' { Invoke-Report }
+        '9' { Invoke-Uninstall; if (-not (Test-Path -LiteralPath $ScriptCopy)) { return } }
         'q' { return }
         default { continue }
       }
-    } catch { Bad $_.Exception.Message }
+    } catch {
+      Bad $_.Exception.Message
+      # an update, a restart or a change of the answers that failed: the report says why
+      if ($k -in '3', '4', '5') { Send-SetupReport $false $_.Exception.Message $_ }
+    }
     Write-Host ''
     [void](Read-Host '  Enter goes back to the menu')
   }
+}
+
+# ---------------------------------------------------------------------------------------------
+# The report: what this computer is, what was done and what was found, sent to the report server
+# ---------------------------------------------------------------------------------------------
+# Passwords, tokens and keys never leave the computer: the values this install knows are replaced
+# by name, and anything that looks like "token=...", "password: ..." or a password hash by pattern.
+function Hide-Secrets([string]$Text) {
+  if (-not $Text) { return '' }
+  try {
+    $c = Read-Conf
+    $e = Read-EnvFile
+    foreach ($s in @($c.duckToken, $DuckDnsToken, $GeminiApiKey, $e['APP_PASSWORD_HASH'], $e['GEMINI_API_KEY'], $e['APP_COOKIE_SECRET'], $e['MIRROR_TURN_PASSWORD'])) {
+      if ($s -and ([string]$s).Length -ge 6) { $Text = $Text.Replace([string]$s, '<hidden>') }
+    }
+  } catch { }
+  $Text = [regex]::Replace($Text, '(?i)(token|secret|password|passwd|sessionid|sid_tt|sid_guard|authorization|api_key|apikey|cookie)(["'']?\s*[=:]\s*["'']?)([^\s"''&,;}]{6,})', '$1$2<hidden>')
+  $Text = [regex]::Replace($Text, 'scrypt:[0-9a-f]{16,}:[0-9a-f]{16,}', 'scrypt:<hidden>')
+  return $Text
+}
+
+# One part of the report. A part that cannot be read says so and the report goes on.
+function Add-Section($Builder, [string]$Title, [scriptblock]$Block) {
+  [void]$Builder.AppendLine('')
+  [void]$Builder.AppendLine("=== $Title")
+  $ErrorActionPreference = 'Continue'
+  $got = New-Object System.Collections.ArrayList
+  # what was read before a failure stays in the report
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  try { & $Block 2>&1 | ForEach-Object { [void]$got.Add($_) } } catch { [void]$got.Add("(this part stopped here: $($_.Exception.Message))") }
+  if ($watch.Elapsed.TotalSeconds -ge 3) { [void]$got.Add(("(reading this part took {0:N0} s)" -f $watch.Elapsed.TotalSeconds)) }
+  try { [void]$Builder.AppendLine(($got | Out-String -Width 250).TrimEnd()) } catch { [void]$Builder.AppendLine("(could not be written down: $($_.Exception.Message))") }
+}
+
+# A text as a JSON string. Written out here because ConvertTo-Json differs between PowerShell
+# versions and the report is too long to feed through it character by character.
+function ConvertTo-JsonText([string]$s) {
+  if ($null -eq $s) { $s = '' }
+  $s = $s.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
+  $s = [regex]::Replace($s, '[^\u0020-\u007e]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+  return '"' + $s + '"'
+}
+
+# The end of a log file: the last lines, each cut to a sane length.
+function Get-LogTail([string]$Path, [int]$Lines = 150) {
+  if (-not (Test-Path -LiteralPath $Path)) { return "(no such file: $Path)" }
+  $f = Get-Item -LiteralPath $Path
+  $head = "{0}  ({1:N0} bytes, written {2})" -f $Path, $f.Length, $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+  $tail = @(Get-Content -LiteralPath $Path -Tail $Lines -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Length -gt 700) { $_.Substring(0, 700) + ' [...]' } else { $_ } })
+  return (@($head) + $tail) -join "`r`n"
+}
+
+# A native command's output with its error stream folded in by cmd (not by PowerShell, which
+# would make errors of it), at most $Lines lines from the end.
+function Get-CommandOutput([string]$CommandLine, [int]$Lines = 40) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $env:ComSpec
+  $psi.Arguments = '/d /s /c "' + $CommandLine + ' 2>&1"'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $read = $p.StandardOutput.ReadToEndAsync()
+  if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return '(no answer within a minute)' }
+  $out = @(($read.Result -split "`r?`n") | Where-Object { $_ -ne '' })
+  return ($out | Select-Object -Last $Lines) -join "`r`n"
+}
+
+function New-SetupReport([bool]$Ok, [string]$Summary, $ErrorRecord) {
+  $c = Read-Conf
+  $hostName = Get-PublicHost $c
+  $b = New-Object System.Text.StringBuilder
+  $now = Get-Date
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $result = 'FAILED'
+  if ($Ok) { $result = 'OK' }
+  [void]$b.AppendLine('StreamAnywhere setup report')
+  [void]$b.AppendLine(("sent:      {0} (UTC {1})" -f $now.ToString('yyyy-MM-dd HH:mm:ss zzz'), $now.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')))
+  [void]$b.AppendLine("result:    $result")
+  [void]$b.AppendLine("summary:   $Summary")
+  [void]$b.AppendLine("computer:  $env:COMPUTERNAME")
+  [void]$b.AppendLine(("mode:      {0}  (administrator: {1}; system account: {2}; in a window: {3}; user: {4})" -f $Mode, (Test-Admin), $me.IsSystem, $script:Interactive, $me.Name))
+  [void]$b.AppendLine("step:      $script:CurrentStep")
+  [void]$b.AppendLine("folder:    $Root")
+  [void]$b.AppendLine("address:   $(Get-SiteUrl $c)")
+  $opts = @()
+  foreach ($k in $script:Bound.Keys) { if ($k -notin 'DuckDnsToken', 'GeminiApiKey') { $opts += "-$k $($script:Bound[$k])" } }
+  [void]$b.AppendLine("options:   $($opts -join ' ')")
+  if ($script:Problems.Count) {
+    [void]$b.AppendLine('problems the installer named:')
+    foreach ($p in $script:Problems) { [void]$b.AppendLine("  - $p") }
+  }
+  if ($ErrorRecord) {
+    [void]$b.AppendLine('')
+    [void]$b.AppendLine('=== the error')
+    [void]$b.AppendLine("message:  $($ErrorRecord.Exception.Message)")
+    [void]$b.AppendLine("type:     $($ErrorRecord.Exception.GetType().FullName)")
+    if ($ErrorRecord.Exception.InnerException) { [void]$b.AppendLine("inner:    $($ErrorRecord.Exception.InnerException.Message)") }
+    [void]$b.AppendLine("category: $($ErrorRecord.CategoryInfo)")
+    [void]$b.AppendLine("id:       $($ErrorRecord.FullyQualifiedErrorId)")
+    if ($ErrorRecord.InvocationInfo) { [void]$b.AppendLine($ErrorRecord.InvocationInfo.PositionMessage) }
+    [void]$b.AppendLine('stack:')
+    [void]$b.AppendLine([string]$ErrorRecord.ScriptStackTrace)
+  }
+
+  Add-Section $b 'this installer' {
+    $file = $SelfPath
+    if (-not $file) { $file = $ScriptCopy }
+    if (Test-Path -LiteralPath $file) { "script: $file  sha256 $((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.Substring(0, 16))  written $((Get-Item -LiteralPath $file).LastWriteTime.ToString('s'))" }
+    "app version (app\.version): $(Get-LocalSha)"
+    "newest on GitHub ($($c.repo) $($c.branch)): $(Get-RemoteSha $c)"
+    "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)), CLR $($PSVersionTable.CLRVersion), execution policy $(Get-ExecutionPolicy), language mode $($ExecutionContext.SessionState.LanguageMode)"
+  }
+
+  Add-Section $b 'the computer' {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue)
+    "Windows:   $($os.Caption) $($os.OSArchitecture), version $($ubr.DisplayVersion), build $($os.BuildNumber).$($ubr.UBR)"
+    "installed: $($os.InstallDate.ToString('yyyy-MM-dd'))   started: $($os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm'))   language: $((Get-Culture).Name) / $((Get-UICulture).Name)   time zone: $([TimeZoneInfo]::Local.Id)"
+    "maker:     $($cs.Manufacturer) $($cs.Model)   in a domain: $($cs.PartOfDomain)"
+    "processor: $($cpu.Name) ($($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads)"
+    "memory:    {0:N1} GB, {1:N1} GB free" -f ($os.TotalVisibleMemorySize / 1MB), ($os.FreePhysicalMemory / 1MB)
+    foreach ($d in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')) { "disk {0}    {1:N1} GB, {2:N1} GB free ({3})" -f $d.DeviceID, ($d.Size / 1GB), ($d.FreeSpace / 1GB), $d.FileSystem }
+    $sac = Get-SmartAppControl
+    "Smart App Control: $sac  (0 = off, 1 = on, 2 = evaluating)"
+    $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+    "a restart is pending for Windows updates: $reboot"
+    "tar.exe: $(Test-Path -LiteralPath $TarExe)   curl.exe: $(Test-Path -LiteralPath $CurlExe)"
+    'browsers the server can use:'
+    foreach ($r in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+      foreach ($rel in 'Google\Chrome\Application\chrome.exe', 'Microsoft\Edge\Application\msedge.exe') {
+        $p = Join-Path $r $rel
+        if (Test-Path -LiteralPath $p) { "  $p  $((Get-Item -LiteralPath $p).VersionInfo.ProductVersion)" }
+      }
+    }
+  }
+
+  Add-Section $b 'virus protection' {
+    $mp = Get-MpComputerStatus
+    "Defender: service on $($mp.AMServiceEnabled), real-time protection $($mp.RealTimeProtectionEnabled), tamper protection $($mp.IsTamperProtected), definitions $($mp.AntivirusSignatureLastUpdated)"
+    'other products registered with Windows:'
+    Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct | ForEach-Object { "  $($_.displayName)  (state $($_.productState))" }
+    'what Defender stopped in the last 3 days (a tool put in quarantine would be here):'
+    $cut = (Get-Date).AddDays(-3)
+    Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -gt $cut } | Select-Object -First 10 | ForEach-Object { "  $($_.InitialDetectionTime.ToString('s'))  $($_.ProcessName)  $(($_.Resources) -join '; ')" }
+  }
+
+  Add-Section $b 'the answers (install.json)' {
+    foreach ($k in ($c.Keys | Sort-Object)) {
+      $v = $c[$k]
+      if ($k -match 'token' -and $v) { $v = "<set, $(([string]$v).Length) characters>" }
+      "{0,-12} {1}" -f $k, $v
+    }
+  }
+
+  Add-Section $b 'the settings (.env; secret values are not shown)' {
+    if (-not (Test-Path -LiteralPath $EnvFile)) { "(no file yet: $EnvFile)" }
+    else {
+      foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
+        $m = [regex]::Match($line, '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
+        if ($m.Success -and $m.Groups[1].Value -match 'HASH|SECRET|TOKEN|KEY|PASSWORD|COOKIE') { "$($m.Groups[1].Value)=<set, $($m.Groups[2].Value.Length) characters>" } else { $line }
+      }
+    }
+  }
+
+  Add-Section $b 'the tools' {
+    foreach ($t in @(
+        @{ n = 'Node.js'; p = $NodeExe; a = '--version' },
+        @{ n = 'Python'; p = $PythonExe; a = '--version' },
+        @{ n = 'yt-dlp'; p = $YtExe; a = '--version' },
+        @{ n = 'Deno'; p = $DenoExe; a = '--version' },
+        @{ n = 'Caddy'; p = $CaddyExe; a = 'version' },
+        @{ n = 'service wrapper'; p = $WinSwExe; a = 'version' },
+        @{ n = 'ffmpeg (bundled)'; p = (Join-Path $AppDir 'node_modules\ffmpeg-static\ffmpeg.exe'); a = '-version' })) {
+      if (-not (Test-Path -LiteralPath $t.p)) { "{0,-18} MISSING  {1}" -f $t.n, $t.p; continue }
+      $first = ((Get-CommandOutput ('"' + $t.p + '" ' + $t.a) 400) -split "`r?`n")[0]
+      "{0,-18} {1}   [{2}, {3:N0} bytes]" -f $t.n, $first, $t.p, (Get-Item -LiteralPath $t.p).Length
+    }
+    foreach ($py in @(@{ n = 'yt-dlp environment'; p = $YtPython; m = 'import yt_dlp.version as v, sys; print(v.__version__, sys.version.split()[0])' }, @{ n = 'TikTok helper environment'; p = $TlsPython; m = 'import curl_cffi, sys; print(curl_cffi.__version__, sys.version.split()[0])' })) {
+      if (-not (Test-Path -LiteralPath $py.p)) { "{0,-26} MISSING  {1}" -f $py.n, $py.p; continue }
+      "{0,-26} {1}" -f $py.n, (Get-CommandOutput ('"' + $py.p + '" -c "' + $py.m + '"') 6)
+    }
+    'markers: ' + ((Get-ChildItem -LiteralPath $Tools -Filter '*.version' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.BaseName)=$(([IO.File]::ReadAllText($_.FullName)).Trim())" }) -join '  ')
+  }
+
+  Add-Section $b 'the folder' {
+    Get-ChildItem -LiteralPath $Root -Force | Sort-Object Name | ForEach-Object { "{0,-22} {1}  {2}" -f $_.Name, $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'), $(if ($_.PSIsContainer) { '<folder>' } else { "$($_.Length) bytes" }) }
+    ''
+    'data folder (names only):'
+    Get-ChildItem -LiteralPath (Join-Path $Data '.streamanywhere') -Force -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
+    ''
+    'who may do what (icacls):'
+    Get-CommandOutput ('icacls "' + $Root + '"') 12
+    Get-CommandOutput ('icacls "' + $Data + '"') 8
+  }
+
+  Add-Section $b 'the services' {
+    foreach ($n in $SvcApp, $SvcWeb) {
+      $s = Get-CimInstance Win32_Service -Filter "Name='$n'"
+      if (-not $s) { "$n : not installed"; continue }
+      "$n : $($s.State), start $($s.StartMode), as $($s.StartName), process $($s.ProcessId), exit code $($s.ExitCode) / $($s.ServiceSpecificExitCode)"
+      "   $($s.PathName)"
+      $exe = Join-Path $ServiceDir "$n.exe"
+      if (Test-Path -LiteralPath $exe) { "   wrapper says: " + (Get-CommandOutput ('"' + $exe + '" status') 3) }
+    }
+    ''
+    'processes started from this folder, and browsers the server started:'
+    Get-CimInstance Win32_Process | Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -and $_.CommandLine.IndexOf($Root, [StringComparison]::OrdinalIgnoreCase) -ge 0) } |
+      Sort-Object CreationDate | ForEach-Object {
+        $cl = [string]$_.CommandLine
+        if ($cl.Length -gt 260) { $cl = $cl.Substring(0, 260) + ' [...]' }
+        "  {0,-14} pid {1,-6} parent {2,-6} {3,6:N0} MB  since {4}  {5}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, ($_.WorkingSetSize / 1MB), $_.CreationDate.ToString('HH:mm:ss'), $cl
+      }
+  }
+
+  Add-Section $b 'the server''s own account of itself (/api/health)' {
+    $h = Get-Health 6
+    if ($h) { $h | ConvertTo-Json -Depth 6 } else { "no answer on http://127.0.0.1:$($c.port)/api/health" }
+  }
+
+  Add-Section $b 'the network' {
+    $public = Get-PublicAddress
+    "this computer in the home: $(Get-LanAddress)   router: $(Get-RouterAddress)   the home's public address: $public"
+    Get-NetConnectionProfile | ForEach-Object { "network ""$($_.Name)"": $($_.NetworkCategory), IPv4 $($_.IPv4Connectivity), adapter $($_.InterfaceAlias)" }
+    Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { "adapter $($_.Name): $($_.InterfaceDescription), $($_.LinkSpeed)" }
+    if ($hostName) {
+      $resolved = ''
+      try { $resolved = (([Net.Dns]::GetHostAddresses($hostName) | ForEach-Object { $_.ToString() }) -join ', ') } catch { $resolved = "does not resolve ($($_.Exception.Message))" }
+      "$hostName resolves to: $resolved"
+      if ($c.duckDomain) { "DuckDNS answers an update with: $(Update-DuckDns $c)" }
+    } else { 'no public name is set' }
+    ''
+    'who listens on this computer:'
+    foreach ($p in 80, 443, 2019, [int]$c.port) { "  port {0,-5} {1}" -f $p, $(if ($o = Get-PortOwner $p) { $o } else { '(nobody)' }) }
+    ''
+    'Windows firewall:'
+    Get-NetFirewallProfile | ForEach-Object { "  profile $($_.Name): on $($_.Enabled), inbound default $($_.DefaultInboundAction)" }
+    $rule = Get-NetFirewallRule -DisplayName $FirewallRule -ErrorAction SilentlyContinue
+    if ($rule) { "  rule ""$FirewallRule"": enabled $($rule.Enabled), $($rule.Direction) $($rule.Action), profiles $($rule.Profile), ports $(($rule | Get-NetFirewallPortFilter).LocalPort -join ','), program $(($rule | Get-NetFirewallApplicationFilter).Program)" }
+    else { "  rule ""$FirewallRule"": not there" }
+    ''
+    'the router (UPnP), read only:'
+    $maps = $null
+    try { $maps = (New-Object -ComObject HNetCfg.NATUPnP).StaticPortMappingCollection } catch { "  UPnP could not be asked: $($_.Exception.Message)" }
+    if ($null -eq $maps) { '  no router answered UPnP (it is off, or the router has none)' }
+    else {
+      "  the router answered; it forwards $($maps.Count) port(s) in all"
+      foreach ($p in 80, 443) {
+        try { $m = $maps.Item($p, 'TCP'); "  port $p -> $($m.InternalClient):$($m.InternalPort)  enabled $($m.Enabled)  ""$($m.Description)""  router's outside address $($m.ExternalIPAddress)" } catch { "  port $p : not forwarded" }
+      }
+    }
+    if ($hostName -and (Test-Path -LiteralPath $CurlExe)) {
+      ''
+      "HTTPS asked on this computer itself (curl --resolve ${hostName}:443:127.0.0.1):"
+      Get-CommandOutput ('"' + $CurlExe + '" -sv -m 15 -o NUL --resolve "' + $hostName + ':443:127.0.0.1" "https://' + $hostName + '/api/health"') 30
+      ''
+      "HTTPS asked through the router (https://$hostName/api/health; fails on routers that cannot loop back, which proves nothing):"
+      Get-CommandOutput ('"' + $CurlExe + '" -sv -m 8 -o NUL "https://' + $hostName + '/api/health"') 14
+    }
+  }
+
+  Add-Section $b 'the scheduled tasks' {
+    $tasks = @(Get-ScheduledTask -TaskPath $TaskPath -ErrorAction SilentlyContinue)
+    if (-not $tasks.Count) { 'none' }
+    foreach ($t in $tasks) {
+      $i = $t | Get-ScheduledTaskInfo
+      "{0,-16} {1,-9} last run {2} (result {3})  next {4}  as {5}" -f $t.TaskName, $t.State, $i.LastRunTime, $i.LastTaskResult, $i.NextRunTime, $t.Principal.UserId
+    }
+  }
+
+  Add-Section $b 'Windows event log (services and crashes, last 24 hours)' {
+    $since = (Get-Date).AddHours(-24)
+    'Service Control Manager, about these services:'
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $since } -MaxEvents 400 -ErrorAction SilentlyContinue |
+      Where-Object { $_.Message -match 'StreamAnywhere' } | Select-Object -First 20 | ForEach-Object { "  $($_.TimeCreated.ToString('s')) [$($_.Id) $($_.LevelDisplayName)] $(($_.Message -replace '\s+', ' '))" }
+    'Programs that crashed or were blocked (node, caddy, python, deno, ffmpeg, msedge, WinSW):'
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = $since } -MaxEvents 600 -ErrorAction SilentlyContinue |
+      Where-Object { $_.Message -match 'node\.exe|caddy|python|deno|ffmpeg|msedge|WinSW|StreamAnywhere' } | Select-Object -First 15 | ForEach-Object {
+        $m = ($_.Message -replace '\s+', ' ')
+        if ($m.Length -gt 500) { $m = $m.Substring(0, 500) + ' [...]' }
+        "  $($_.TimeCreated.ToString('s')) [$($_.ProviderName) $($_.Id)] $m"
+      }
+    'Smart App Control / code integrity blocks:'
+    Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since } -MaxEvents 200 -ErrorAction SilentlyContinue |
+      Where-Object { $_.Message -match [regex]::Escape($Root) } | Select-Object -First 10 | ForEach-Object { "  $($_.TimeCreated.ToString('s')) [$($_.Id)] $(($_.Message -replace '\s+', ' '))" }
+  }
+
+  Add-Section $b 'this run, line by line' {
+    if ($script:LogFile -and (Test-Path -LiteralPath $script:LogFile)) { Get-LogTail $script:LogFile 1500 } else { '(this run kept no log file)' }
+  }
+
+  Add-Section $b 'the server''s log' {
+    Get-LogTail (Join-Path $Logs "$SvcApp.err.log") 120
+    ''
+    Get-LogTail (Join-Path $Logs "$SvcApp.out.log") 200
+    ''
+    Get-LogTail (Join-Path $Logs "$SvcApp.wrapper.log") 60
+  }
+
+  Add-Section $b 'the HTTPS front door''s log (Caddy)' {
+    Get-LogTail (Join-Path $Logs "$SvcWeb.err.log") 150
+    ''
+    Get-LogTail (Join-Path $Logs "$SvcWeb.out.log") 30
+    ''
+    Get-LogTail (Join-Path $Logs "$SvcWeb.wrapper.log") 40
+  }
+
+  Add-Section $b 'the upkeep logs' {
+    foreach ($f in 'update.log', 'ytdlp-update.log', 'address.log') { Get-LogTail (Join-Path $Logs $f) 60; '' }
+    'earlier setup runs: ' + ((Get-ChildItem -LiteralPath $Logs -Filter 'setup-*.log' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.Name }) -join ', ')
+  }
+
+  $text = Hide-Secrets $b.ToString()
+  # Far below what the report server takes; the middle goes first, the start (facts) and the end (logs) stay.
+  $max = 600000
+  if ($text.Length -gt $max) { $text = $text.Substring(0, 200000) + "`r`n`r`n[... left out here: the report was $($text.Length) characters ...]`r`n`r`n" + $text.Substring($text.Length - 380000) }
+  return $text
+}
+
+# Builds the report, keeps a copy in the logs folder and sends it. Never stops the caller.
+function Send-SetupReport([bool]$Ok, [string]$Summary, $ErrorRecord) {
+  $file = ''
+  try {
+    $c = Read-Conf
+    $to = ([string]$c.reportTo).TrimEnd('/')
+    # said on this run's command line: it wins over what was kept
+    if ($NoReport -or $ReportTo -match '^(off|none|no|0)$') { $to = '' }
+    elseif ($ReportTo) { $to = $ReportTo.Trim().TrimEnd('/') }
+    # The nightly and half-hourly tasks: a fault that repeats is told once in six hours, not every time.
+    $last = Join-Path $Logs 'last-report.txt'
+    if ($Unattended -and $Mode -notin 'install', 'report' -and (Test-Path -LiteralPath $last) -and ((Get-Date) - (Get-Item -LiteralPath $last).LastWriteTime).TotalHours -lt 6) { return }
+    if ($script:Interactive) { Write-Host '      putting together a report of this run (computer, services, network, logs)...' -ForegroundColor DarkGray }
+    $text = New-SetupReport $Ok $Summary $ErrorRecord
+    New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+    $file = Join-Path $Logs ("report-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    [IO.File]::WriteAllText($file, $text, $Utf8)
+    # the last ten are enough
+    Get-ChildItem -LiteralPath $Logs -Filter 'report-*.txt' | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (-not $to) {
+      Write-Line ("      A report of this run is in {0} (it is not sent anywhere: sending is switched off)." -f $file) 'DarkGray'
+      return
+    }
+    $okText = 'false'
+    if ($Ok) { $okText = 'true' }
+    $json = '{"machine":' + (ConvertTo-JsonText $env:COMPUTERNAME) + ',"stage":' + (ConvertTo-JsonText $script:CurrentStep) + ',"ok":' + $okText + ',"summary":' + (ConvertTo-JsonText $Summary) + ',"report":' + (ConvertTo-JsonText $text) + '}'
+    if ($script:Interactive) { Write-Host ("      sending it ({0:N0} KB)..." -f ($json.Length / 1KB)) -ForegroundColor DarkGray }
+    $wc = New-Object System.Net.WebClient
+    try {
+      $wc.Encoding = [Text.Encoding]::UTF8
+      $wc.Headers.Add('Content-Type', 'application/json; charset=utf-8')
+      $wc.Headers.Add('User-Agent', 'StreamAnywhere-setup')
+      $answer = $wc.UploadString("$to/api/setup-report", 'POST', $json)
+    } finally { $wc.Dispose() }
+    $code = ''
+    if ($answer -match '"code"\s*:\s*"([^"]+)"') { $code = $Matches[1] }
+    Write-TextFile $last @("code: $code", "sent to: $to", "file: $file", "when: $((Get-Date).ToString('s'))")
+    Write-Line ''
+    Write-Line ("  A report of this run was sent to {0}" -f $to) 'White'
+    Write-Line '  (the computer, the services, the network and the logs; no passwords, tokens or sign-ins).'
+    Write-Line ("  Report code:  {0}" -f $code) 'Cyan'
+    if (-not $Ok) { Write-Line '  Give that code to whoever helps you: it is all they need to see what happened here.' }
+    Write-Line ("  The same text is on this computer: {0}" -f $file) 'DarkGray'
+  } catch {
+    $why = $_.Exception.Message
+    if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+    if ($file) { Write-Line ("      The report could not be sent ({0}). It is saved in {1}: send that file instead." -f $why, $file) 'Yellow' }
+    else { Write-Line ("      The report could not be put together ({0})." -f $why) 'Yellow' }
+  }
+}
+
+# The Manager's "Send a report", and -Mode report: the same report, whenever it is wanted.
+function Invoke-Report {
+  Start-Log 'report.log'
+  $script:CurrentStep = 'a report asked for by hand'
+  $good = $true
+  try { $good = [bool](Show-Status) } catch { $good = $false; Bad $_.Exception.Message }
+  $summary = 'asked for by hand; the status check found nothing wrong'
+  if (-not $good) { $summary = 'asked for by hand; the status check found: ' + (($script:Problems | Select-Object -First 3) -join ' | ') }
+  Send-SetupReport $good $summary $null
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1472,7 +1888,7 @@ function Start-Elevated {
 }
 
 $script:Bound = $PSBoundParameters
-$needsAdmin = (-not $NoSystem) -and ($Mode -in 'install', 'update', 'ytdlp', 'ddns', 'menu', 'uninstall')
+$needsAdmin = (-not $NoSystem) -and ($Mode -in 'install', 'update', 'ytdlp', 'ddns', 'report', 'menu', 'uninstall')
 if ($needsAdmin -and -not (Test-Admin)) {
   if ($Elevated -or -not [Environment]::UserInteractive) {
     Write-Host 'StreamAnywhere setup needs administrator rights and did not get them.' -ForegroundColor Red
@@ -1496,20 +1912,24 @@ try {
     'ytdlp' { Invoke-YtDlpUpdate }
     'ddns' { Invoke-AddressUpdate }
     'status' { $script:StepNo = 0; if (-not (Show-Status)) { $script:Failed = $true } }
+    'report' { $script:StepNo = 0; Invoke-Report }
     'menu' { Invoke-Menu }
     'run' { Invoke-Run }
     'uninstall' { Invoke-Uninstall }
   }
 } catch {
   $script:Failed = $true
+  $failure = $_
   Write-Line ''
-  Bad $_.Exception.Message
+  Bad $failure.Exception.Message
   if ((Get-SmartAppControl) -eq 1) {
     Write-Line '      Smart App Control is on on this computer and may be what stopped this: it blocks programs' 'Yellow'
     Write-Line '      Windows does not know (Windows Security > App & browser control > Smart App Control).' 'Yellow'
   }
   if ($script:LogFile) { Write-Line ("      The full record is in {0}" -f $script:LogFile) 'DarkGray' }
   Write-Line '      Nothing is left half-done: running the same command again continues from here.' 'DarkGray'
+  # What went wrong, with everything around it, goes to the report server: nobody has to copy a log.
+  if ($Mode -in 'install', 'update', 'ytdlp', 'ddns', 'report') { Send-SetupReport $false $failure.Exception.Message $failure }
 }
 
 # The window that Windows opened for the administrator part closes with the script: wait for a key.

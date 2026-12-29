@@ -35,11 +35,12 @@ const COOKIE = 'sa_auth';
 const MAX_AGE_SEC = 365 * 24 * 3600;
 const RENEW_AFTER_SEC = 7 * 24 * 3600;
 /**
- * Reachable without the cookie: the login page itself, the deploy health check, and the Mirror pairing
+ * Reachable without the cookie: the login page itself, the deploy health check, the Mirror pairing
  * landing page + claim (the phone has no cookie yet: a one-time token from a signed-in page's QR code
- * is what signs it in; server/src/mirror.ts).
+ * is what signs it in; server/src/mirror.ts), and the setup-report inbox (a computer being set up
+ * sends its report and reads it back by its code; the list is not public; server/src/setupReports.ts).
  */
-const PUBLIC_PATHS = new Set(['/login', '/logout', '/api/health', '/pair', '/api/mirror/pair/claim', '/api/mirror/beacon']);
+const PUBLIC_PATHS = new Set(['/login', '/logout', '/api/health', '/pair', '/api/mirror/pair/claim', '/api/mirror/beacon', '/api/setup-report']);
 /** All a device signed in with the kids password can reach (besides PUBLIC_PATHS) */
 const KID_PATHS = new Set(['/kids.html', '/icon.svg', '/apple-touch-icon.png', '/favicon.ico']);
 /** /assets/: the pages' built scripts and styles (no data); /api/media/: the relay, by ids only /api/kids/play hands out */

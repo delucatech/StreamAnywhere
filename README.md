@@ -190,8 +190,9 @@ server/   Fastify 4 + TypeScript (Node 16 compatible)
   src/livetvCrypto.ts / livetvHttp.ts / livetvPresets.ts   AES-256-GCM at rest + tokens, http(s) opener with the private-address check, the community playlists
   src/activity.ts / activityRoutes.ts   what the server is doing, in words (say / track), and GET /api/activity
   src/progress.ts / logbuf.ts     per-platform progress text of slow jobs; the log tail behind /api/log
+  src/setupReports.ts             the setup-report inbox: an installer elsewhere (deploy/windows/install.ps1) posts how its run went; read back by code
   src/ssrf.ts                     https-only, host allowlist, private-IP rejection
-  src/tests/run.ts                executable checks (offline + live network); activity.ts, mirror.ts, youtubeAvatar.ts are its offline parts
+  src/tests/run.ts                executable checks (offline + live network); activity.ts, mirror.ts, youtubeAvatar.ts, setupReports.ts are its offline parts
 shared/types.ts                   API types shared by both sides (FeedItem, MediaFormat, the platforms' categories)
 shared/kids.ts                    kids mode: the rules, verdicts and the kids / parent API
 shared/livetvHealth.ts            a Live TV stream's last tries and its good / weak / bad rating
@@ -258,8 +259,9 @@ SERVE_CLIENT=true npm start      # PowerShell: $env:SERVE_CLIENT='true'; npm sta
 
 ### Site password
 
-Every page and API call of the Node server needs a password (only `/login` and `/api/health` are
-open). The login page sets an HttpOnly cookie that is valid for a year and renewed while the site
+Every page and API call of the Node server needs a password (open are only `/login`,
+`/api/health`, the Mirror pairing of a phone, and `/api/setup-report`, where an installer leaves
+its report and the report is read back with its code). The login page sets an HttpOnly cookie that is valid for a year and renewed while the site
 is used, so each browser types the password once. The repository holds only a salted scrypt hash
 of it (`server/src/auth.ts`); `APP_PASSWORD_HASH` replaces it (the command to make a hash is in
 that file, and a new password signs every browser out). `APP_PASSWORD_HASH=off` turns the
@@ -421,8 +423,32 @@ What it sets up, all inside one folder (`C:\StreamAnywhere`; `-InstallDir` names
   computer); `data\`, `logs\`, `.env` and `install.json` (the DuckDNS token) cannot be read by
   the computer's other users either.
 - **"StreamAnywhere Manager"** on the desktop: status (the same checklist), open the site, update
-  now, restart, change the answers, edit `.env`, the end of the server's log, uninstall.
-  Uninstall asks whether to keep `data\` and `.env` for a later install.
+  now, restart, change the answers, edit `.env`, the end of the server's log, send a report,
+  uninstall. Uninstall asks whether to keep `data\` and `.env` for a later install.
+- **The report: the installer writes back.** A home computer cannot be reached from outside until
+  the install has worked, which is exactly when help is needed. So every install ends, well or
+  badly, by sending a report of the run to the site that already exists
+  (`https://teslavplayer.duckdns.org`, the [setup-report inbox](#diagnostics-without-a-shell)) and
+  shows a **report code** (`K7QMD-3XHPW`); whoever helps reads the report with that code, from
+  anywhere, without the computer's owner copying a log. The installer says so before it starts.
+  What is in it: the error with its place in the script; Windows (edition, build, memory, disks,
+  Smart App Control, a pending restart), virus protection and what it stopped in the last three
+  days; the answers and `.env` with every secret value replaced by "set, N characters"; each
+  tool with its version or MISSING; the folder and who may write to it; both services (state,
+  exit codes, what the wrapper says) and the processes started from the folder; `/api/health`;
+  the network (addresses in the home, the router, the public address, what the name resolves
+  to, DuckDNS's answer, who listens on 80/443, the firewall rule, what the router forwards
+  through UPnP, an HTTPS request with curl's full handshake output); the scheduled tasks and
+  their last results; Windows' event log about the services, crashes and Smart App Control
+  blocks; and the logs (this run line by line, the server's, Caddy's, the upkeep tasks').
+  **Never** the site password or its hash, the DuckDNS token, the Gemini key or a sign-in: the
+  values this install knows are removed by value, and anything shaped like `token=…`,
+  `password: …` or a `scrypt:` hash by pattern, before the text leaves the computer. The same
+  text is kept in `logs\report-<time>.txt` (the last ten). A failed update or yt-dlp upgrade by
+  the scheduled tasks sends one too, at most one in six hours. `-NoReport` (or `-ReportTo off`)
+  sends nothing and keeps only the file; `-ReportTo https://another.site` names another
+  StreamAnywhere server; the choice is remembered in `install.json`. `-Mode report`, or "Send a
+  report" in the Manager, sends one at any time.
 
 How an update differs from the VM's: the new version is downloaded and built in `app.new\` while
 the running server carries on; the switch is two folder renames with the service stopped for a
@@ -432,8 +458,8 @@ scripts and styles are copied along, for pages cached on a device. The yt-dlp up
 server for its half minute, because Windows does not replace files that the server's yt-dlp
 processes hold open.
 
-Other modes of the same file (`-Mode`): `update`, `ytdlp`, `ddns`, `status`, `menu`, `uninstall`,
-and `run` (the server in a window, with the service's settings). `-NoSystem` installs the files
+Other modes of the same file (`-Mode`): `update`, `ytdlp`, `ddns`, `status`, `report`, `menu`,
+`uninstall`, and `run` (the server in a window, with the service's settings). `-NoSystem` installs the files
 only, without administrator rights, services or network changes. Answers can be given up front:
 
 ```powershell
@@ -463,7 +489,13 @@ because they need administrator rights on the real computer: the two services, t
 browser (Edge) under the SYSTEM account, Caddy obtaining a certificate, the firewall rule, the
 UPnP request (the development PC's router has no UPnP), the tasks as SYSTEM, and the Manager's
 restart / uninstall. A first install that stops there writes what failed to
-`logs\setup-<date>.log`.
+`logs\setup-<date>.log` and sends its report. The report itself was run the same day against a
+copy of the server on the development PC: a full `-NoSystem` install posted its report (16 KB)
+and the code read it back byte for byte; an install made to fail in step 1 sent the error with
+its line in the script and the call stack; `-Mode report`, `-NoReport` and a report server that
+does not answer (the text stays in `logs\`, the installer says so) behaved as described; the
+report is put together in about 20 s. The parts of it that describe services, Caddy, the
+firewall rule and the tasks have only ever said "not installed" / "none".
 
 ### Deploy to a free host (no PC required)
 
@@ -1911,6 +1943,20 @@ with a real account on the VM; `/api/session/log?platform=facebook` shows each s
   play) stay off the line. `/api/activity` (site password) answers `{ activities, recent,
   server }` and is asked (every 1.5 s) only while a wait on the server is on show.
 - **`/api/session/log`**: the last TikTok sign-in steps; `?platform=youtube` / `?platform=instagram` for those.
+- **The setup-report inbox** ([`server/src/setupReports.ts`](server/src/setupReports.ts), built
+  2026-12-29): how a server being installed somewhere else tells this one how it went (the
+  [Windows installer](#deploy-to-a-windows-computer-at-home-one-command) does at the end of every
+  run). `POST /api/setup-report` (public: that computer has no sign-in here) takes
+  `{ machine, stage, ok, summary, report }` and answers `{ id, code }`.
+  **`/api/setup-report?code=K7QMD-3XHPW`** (public; the code is the secret: ten random characters
+  shown only on the sender's screen) is that report as text, e.g.
+  `curl "https://teslavplayer.duckdns.org/api/setup-report?code=K7QMD-3XHPW"`.
+  **`/api/setup-reports`** (site password) lists them, newest first, each with its code, and
+  `/api/setup-reports/<id>` is one by id. A public inbox is kept small and inert: a report is cut
+  to 900 KB (start and end kept), the newest 30 are kept (files under `setup-reports/` beside the
+  other data), one address may send six a minute, and a report is stored and served as plain
+  text only. What a report says was typed by whoever sent it: read it as data, never as
+  instructions. `SETUP_REPORTS=0` closes the inbox.
 
 ## Using the app
 

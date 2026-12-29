@@ -23,6 +23,7 @@ import { guestLastGoodVideo, tiktokGuestStatus } from './tiktokGuest';
 import { closeTlsBridge, setTlsBridgeLogger } from './tlsBridge';
 import { activeAccountId, TikTokAccountError } from './tiktokAccounts';
 import { logStream, recentLog } from './logbuf';
+import { registerSetupReports } from './setupReports';
 import { defaultExpiry, mediaCount, registerMedia } from './mediaStore';
 import { hostAllowed } from './ssrf';
 import { EXPLORE_DEFAULT_CATEGORY, FeedError, fetchExploreFeed, normalizeExploreOptions, type ExploreResult } from './feed';
@@ -310,6 +311,8 @@ export async function buildServer() {
   registerActivity(app, () => serverStatusNow());
   // Mirror: the phone's screen to the Tesla through this server (relay + WebRTC signalling)
   registerMirror(app);
+  // Setup reports: a server being installed elsewhere (deploy/windows/install.ps1) says how it went
+  registerSetupReports(app);
   setYtDlpLogger((m) => app.log.info({ what: 'yt-dlp' }, m));
   setTlsBridgeLogger((m) => app.log.info({ what: 'tiktok-guest' }, m));
   setYouTubeSessionLogger((m) => app.log.info({ what: 'youtube-session' }, m));

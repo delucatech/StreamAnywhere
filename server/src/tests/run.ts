@@ -16,6 +16,7 @@ import { buildServer } from '../index';
 import { mirrorChecks } from './mirror';
 import { activityChecks } from './activity';
 import { youtubeAvatarChecks } from './youtubeAvatar';
+import { setupReportsChecks } from './setupReports';
 import { tiktokGuestChecks, tiktokGuestNetworkChecks } from './tiktokGuest';
 import { tiktokAccountsChecks } from './tiktokAccounts';
 import { kidsChecks } from './kids';
@@ -1907,6 +1908,7 @@ async function homeTopUpChecks(): Promise<void> {
   await youtubePlayerOfflineChecks();
   await activityChecks(check);
   await youtubeAvatarChecks(check);
+  await setupReportsChecks(check);
   await tiktokGuestChecks(check);
   await tiktokAccountsChecks(check);
   await kidsChecks(check);
